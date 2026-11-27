@@ -673,7 +673,6 @@ func TestDeployCommandFlagFailures(t *testing.T) {
 		name  string
 		flags []string
 	}{
-		{"missing config", []string{"--platform-version", "2.19.0"}},
 		{"missing platform version", []string{"--config", "definition.yaml"}},
 		{
 			"invalid output format",

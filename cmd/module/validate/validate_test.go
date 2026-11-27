@@ -263,13 +263,20 @@ func TestValidateCommandDefaultsAndFlagSurface(t *testing.T) {
 
 	flags := command.Flags()
 
-	g.Expect(flags.Lookup("config")).NotTo(BeNil())
+	g.Expect(flags.Lookup("config")).To(BeNil())
 	g.Expect(flags.Lookup("timeout").DefValue).To(Equal("30s"))
 	g.Expect(flags.Lookup("output").DefValue).To(Equal(FormatText))
 
+	// Source mode shares the sourceflags surface.
+	for _, shared := range []string{
+		"source", "name", "instance-name", "init-container", "values-file", "values",
+	} {
+		g.Expect(flags.Lookup(shared)).To(BeNil(), "flag %s must be absent", shared)
+	}
+
 	// Waiting is automatic; there is no wait toggle, separate wait
 	// budget, or platform-version input.
-	for _, absent := range []string{"wait", "wait-timeout", "platform-version", "namespace"} {
+	for _, absent := range []string{"wait", "wait-timeout", "platform-version", "namespace", "related-images-file"} {
 		g.Expect(flags.Lookup(absent)).To(BeNil(), "flag %s must not exist", absent)
 	}
 }
@@ -302,16 +309,16 @@ func TestValidateCommandPassesAllChecks(t *testing.T) {
 	recorder := &recordingValidate{result: passingResult()}
 
 	stdout, stderr, err := executeValidate(t.Context(), t, recorder.validate, getter,
-		"--config", "definition.yaml", "--timeout", "45s")
+		"definition", "--timeout", "45s")
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stderr).To(BeEmpty())
-	g.Expect(stdout).To(ContainSubstring("module validate definition.yaml: pass"))
+	g.Expect(stdout).To(ContainSubstring("module validate definition: pass"))
 	g.Expect(stdout).To(ContainSubstring("MODULE_API: pass"))
 
 	g.Expect(recorder.calls).To(Equal(1))
 	g.Expect(recorder.options).To(HaveLen(1))
-	g.Expect(recorder.options[0].DefinitionFile).To(Equal("definition.yaml"))
+	g.Expect(recorder.options[0].Name).To(Equal("definition"))
 	g.Expect(recorder.options[0].Timeout).To(Equal(45 * time.Second))
 	g.Expect(recorder.getters[0]).To(Equal(getter))
 	g.Expect(recorder.context[0]).NotTo(BeNil())
@@ -329,12 +336,12 @@ func TestValidateCommandFindingsWithoutError(t *testing.T) {
 
 	stdout, stderr, err := executeValidate(t.Context(), t, recorder.validate,
 		kubeconfigFor(t, "https://127.0.0.1:6443"),
-		"--config", "definition.yaml")
+		"definition")
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(exitCodeOf(t, err)).To(Equal(ExitFailure))
 	g.Expect(stderr).To(BeEmpty())
-	g.Expect(stdout).To(ContainSubstring("module validate definition.yaml: failed"))
+	g.Expect(stdout).To(ContainSubstring("module validate definition: failed"))
 	g.Expect(stdout).To(ContainSubstring("MODULE_EXISTS: fail (status.conditions)"))
 }
 
@@ -390,37 +397,18 @@ func TestValidateCommandFailureCategories(t *testing.T) {
 
 			stdout, stderr, err := executeValidate(t.Context(), t, recorder.validate,
 				kubeconfigFor(t, "https://127.0.0.1:6443"),
-				"--config", "definition.yaml")
+				"definition")
 
 			g.Expect(err).To(HaveOccurred())
 			g.Expect(exitCodeOf(t, err)).To(Equal(test.code))
-			g.Expect(stderr).To(ContainSubstring("module validate definition.yaml: " + test.category))
-			g.Expect(stdout).To(ContainSubstring("module validate definition.yaml: failed"))
+			g.Expect(stderr).To(ContainSubstring("module validate definition: " + test.category))
+			g.Expect(stdout).To(ContainSubstring("module validate definition: failed"))
 			g.Expect(stdout).To(ContainSubstring(test.category + ": "))
 
 			// The retained checks stay in the report.
 			g.Expect(stdout).To(ContainSubstring("MODULE_EXISTS: fail"))
 		})
 	}
-}
-
-// TestValidateCommandBlankConfig checks that an explicitly blank
-// --config is invalid input that never reaches the action.
-func TestValidateCommandBlankConfig(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	recorder := &recordingValidate{result: passingResult()}
-
-	stdout, _, err := executeValidate(t.Context(), t, recorder.validate,
-		kubeconfigFor(t, "https://127.0.0.1:6443"),
-		"--config", "")
-
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(exitCodeOf(t, err)).To(Equal(ExitUsage))
-	g.Expect(recorder.calls).To(Equal(0))
-	g.Expect(stdout).To(ContainSubstring(FailureInvalidOptions))
 }
 
 // TestValidateCommandNonPositiveTimeout checks that zero and negative
@@ -438,7 +426,7 @@ func TestValidateCommandNonPositiveTimeout(t *testing.T) {
 
 			stdout, _, err := executeValidate(t.Context(), t, recorder.validate,
 				kubeconfigFor(t, "https://127.0.0.1:6443"),
-				"--config", "definition.yaml", "--timeout", timeout)
+				"definition", "--timeout", timeout)
 
 			g.Expect(err).To(HaveOccurred())
 			g.Expect(exitCodeOf(t, err)).To(Equal(ExitUsage))
@@ -459,15 +447,15 @@ func TestValidateCommandInvalidOutputFormat(t *testing.T) {
 
 	_, _, err := executeValidate(t.Context(), t, recorder.validate,
 		kubeconfigFor(t, "https://127.0.0.1:6443"),
-		"--config", "definition.yaml", "--output", "yaml")
+		"definition", "--output", "yaml")
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("output must be"))
 	g.Expect(recorder.calls).To(Equal(0))
 }
 
-// TestValidateCommandMissingConfigFlag checks Cobra's required-flag
-// handling stays a usage failure.
+// TestValidateCommandMissingConfigFlag checks that omitting both input
+// modes is a usage failure that never reaches the action.
 func TestValidateCommandMissingConfigFlag(t *testing.T) {
 	t.Parallel()
 
@@ -475,16 +463,19 @@ func TestValidateCommandMissingConfigFlag(t *testing.T) {
 
 	recorder := &recordingValidate{result: passingResult()}
 
-	_, _, err := executeValidate(t.Context(), t, recorder.validate,
+	stdout, _, err := executeValidate(t.Context(), t, recorder.validate,
 		genericclioptions.NewConfigFlags(true))
 
 	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("required"))
+	g.Expect(err.Error()).To(ContainSubstring("received 0"))
+	g.Expect(err.Error()).To(ContainSubstring("accepts 1 arg"))
 	g.Expect(recorder.calls).To(Equal(0))
+	g.Expect(stdout).To(BeEmpty())
 }
 
-// TestValidateCommandRejectsPositionalArgs checks the no-args rule.
-func TestValidateCommandRejectsPositionalArgs(t *testing.T) {
+// TestValidateCommandRejectsMultiplePositionalArgs checks that name
+// mode accepts exactly one definition name.
+func TestValidateCommandRejectsMultiplePositionalArgs(t *testing.T) {
 	t.Parallel()
 
 	g := NewWithT(t)
@@ -493,11 +484,11 @@ func TestValidateCommandRejectsPositionalArgs(t *testing.T) {
 
 	_, _, err := executeValidate(t.Context(), t, recorder.validate,
 		genericclioptions.NewConfigFlags(true),
-		"extra")
+		"module", "extra")
 
 	g.Expect(err).To(HaveOccurred())
 	// Positional arguments are rejected as unknown, never stubbed.
-	g.Expect(err.Error()).To(ContainSubstring("unknown command"))
+	g.Expect(err.Error()).To(ContainSubstring("accepts 1 arg"))
 	g.Expect(recorder.calls).To(Equal(0))
 }
 
@@ -512,7 +503,7 @@ func TestValidateCommandJSONOutput(t *testing.T) {
 
 	stdout, stderr, err := executeValidate(t.Context(), t, recorder.validate,
 		kubeconfigFor(t, "https://127.0.0.1:6443"),
-		"--config", "definition.yaml", "--output", "json")
+		"definition", "--output", "json")
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stderr).To(BeEmpty())
@@ -534,7 +525,7 @@ func TestValidateCommandWriteFailureExitsOne(t *testing.T) {
 	command := NewValidateCommand(recorder.validate, kubeconfigFor(t, "https://127.0.0.1:6443"))
 	command.SetOut(failingWriter{err: errors.New("disk full")})
 	command.SetErr(&bytes.Buffer{})
-	command.SetArgs([]string{"--config", "definition.yaml"})
+	command.SetArgs([]string{"definition"})
 
 	err := command.ExecuteContext(t.Context())
 
@@ -557,7 +548,7 @@ func TestValidateCommandStderrWriteFailureExitsOne(t *testing.T) {
 	command := NewValidateCommand(recorder.validate, kubeconfigFor(t, "https://127.0.0.1:6443"))
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(failingWriter{err: errors.New("disk full")})
-	command.SetArgs([]string{"--config", "definition.yaml"})
+	command.SetArgs([]string{"definition"})
 
 	err := command.ExecuteContext(t.Context())
 

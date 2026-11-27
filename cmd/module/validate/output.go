@@ -23,6 +23,32 @@ type Report struct {
 	Status     string   `json:"status"`
 	Checks     []Check  `json:"checks"`
 	Failure    *Failure `json:"failure,omitzero"`
+
+	// Installation is the record-backed installation metadata the
+	// validation observed: definition identity, attempt, recorded
+	// generation, and apply phase. It is nil until a cycle reads the
+	// live definition; the apply phase is informational, never a
+	// readiness verdict.
+	Installation *InstallationReport `json:"installation,omitzero"`
+}
+
+// InstallationReport is the recorded-installation metadata one
+// validation reports.
+type InstallationReport struct {
+	// Definition is the live PlatformModuleDefinition name.
+	Definition string `json:"definition"`
+
+	// UID is the live definition's server-assigned UID.
+	UID string `json:"uid"`
+
+	// AttemptID is the deployment attempt the record belongs to.
+	AttemptID string `json:"attemptID"`
+
+	// Generation is the record's observedGeneration.
+	Generation int64 `json:"generation"`
+
+	// Phase is the record's apply phase: Applying, Applied, or Failed.
+	Phase string `json:"phase"`
 }
 
 // Check is one check's report view: its status, observed object
@@ -66,6 +92,16 @@ func newReport(
 		report.Status = StatusPass
 	} else {
 		report.Status = StatusFailed
+	}
+
+	if result.Installation != nil {
+		report.Installation = &InstallationReport{
+			Definition: result.Installation.DefinitionName,
+			UID:        string(result.Installation.UID),
+			AttemptID:  result.Installation.AttemptID,
+			Generation: result.Installation.RecordedGeneration,
+			Phase:      string(result.Installation.Phase),
+		}
 	}
 
 	for i := range result.Checks {
@@ -120,6 +156,14 @@ func writeTextReport(w io.Writer, report Report) error {
 
 	if report.Namespace != "" {
 		fmt.Fprintf(&builder, "namespace: %s\n", report.Namespace)
+	}
+
+	if report.Installation != nil {
+		fmt.Fprintf(&builder,
+			"installation: %s uid=%s attempt=%s generation=%d phase=%s\n",
+			report.Installation.Definition, report.Installation.UID,
+			report.Installation.AttemptID, report.Installation.Generation,
+			report.Installation.Phase)
 	}
 
 	for i := range report.Checks {

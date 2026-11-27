@@ -219,9 +219,8 @@ jobs:
           }
           # Read-only, with a larger bounded budget for a cold CI
           # cluster (the default is 30s) — never an infinite retry.
-          odh module validate \
-            --config .generated/module.yaml \
-            --namespace "$NAMESPACE" \
+          definition_name=$(kubectl get -f .generated/module.yaml -o jsonpath='{.metadata.name}')
+          odh module validate "$definition_name" \
             --timeout 5m
 
       - name: Delete the Kind cluster

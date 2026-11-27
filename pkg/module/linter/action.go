@@ -1,15 +1,14 @@
 package linter
 
 import (
-	"cmp"
 	"context"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/loader"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/renderer"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/util/budget"
 )
 
 // DefinitionLoad loads and defaults a definition.
@@ -51,6 +50,9 @@ func NewAction(
 // Run returns manifest defects as diagnostics with nil error; HasErrors
 // indicates failure. Execution errors retain their original categories.
 func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
+	ctx, cancel := budget.Start(ctx, options.Timeout)
+	defer cancel()
+
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -78,16 +80,5 @@ func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
 		return Result{}, err
 	}
 
-	slices.SortStableFunc(diagnostics, func(x Diagnostic, y Diagnostic) int {
-		return cmp.Or(
-			cmp.Compare(x.ID, y.ID),
-			cmp.Compare(x.GVK.String(), y.GVK.String()),
-			cmp.Compare(x.Namespace, y.Namespace),
-			cmp.Compare(x.Name, y.Name),
-			cmp.Compare(x.Field, y.Field),
-			cmp.Compare(x.Message, y.Message),
-		)
-	})
-
-	return Result{Diagnostics: diagnostics}, nil
+	return Result{Diagnostics: SortDiagnostics(diagnostics)}, nil
 }

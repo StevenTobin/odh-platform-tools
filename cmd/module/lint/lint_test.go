@@ -102,6 +102,7 @@ func TestLintCommandForwardsOptionsAndContext(t *testing.T) {
 	g.Expect(recorder.options).To(HaveLen(1))
 	g.Expect(recorder.options[0]).To(Equal(linter.Options{
 		DefinitionFile: "/work/modules/synthetic/definition.yaml",
+		Timeout:        DefaultTimeout,
 	}))
 	g.Expect(recorder.contexts).To(HaveLen(1))
 	g.Expect(recorder.contexts[0]).To(Equal(ctx))

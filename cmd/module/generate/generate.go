@@ -21,13 +21,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/lburgazzoli/odh-platform-tools/cmd/module/sourceflags"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/generator"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/linter/checks"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/renderer"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source/git"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source/image"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/util/exit"
 )
 
@@ -38,15 +43,21 @@ const (
 	ExitUsage   = 2
 )
 
+// DefaultTimeout is the overall generation budget unless overridden.
+const DefaultTimeout = 5 * time.Minute
+
 // stdoutOutput is the normalized Result.Output of stream results.
 const stdoutOutput = "stdout"
 
-// Run is the command's generation action.
+// Run is the command's local generation action.
 type Run func(ctx context.Context, options generator.Options) (generator.Result, error)
 
 // Action composes local rendering and the default manifest checks,
 // and runs one generation pass.
 func Action(ctx context.Context, options generator.Options) (generator.Result, error) {
+	if options.Resolver == nil {
+		options.Resolver = source.NewResolver(source.WithGitTree(git.TreeFunc()), source.WithImageMetadata(image.New().MetadataFunc()))
+	}
 	action := generator.NewAction(
 		renderer.Render,
 		checks.Default(),
@@ -64,6 +75,9 @@ func Action(ctx context.Context, options generator.Options) (generator.Result, e
 const (
 	FailureCancelled      = "cancelled"
 	FailureInvalidOptions = "invalid-options"
+	FailureSourceInput    = "source-input"
+	FailureSourceMetadata = "source-metadata"
+	FailureAcquisition    = "acquisition"
 	FailureDefinition     = "definition"
 	FailureImageFile      = "image-file"
 	FailureReserved       = "reserved"
@@ -72,7 +86,8 @@ const (
 	FailureRender         = "render"
 )
 
-// Cancellation identity takes precedence over input categories.
+// Cancellation identity takes precedence over the input, source, and
+// backend categories.
 func classify(err error) (string, int) {
 	switch {
 	case err == nil:
@@ -81,6 +96,12 @@ func classify(err error) (string, int) {
 		return FailureCancelled, ExitFailure
 	case errors.Is(err, moduleerrors.ErrInvalidGenerateOptions):
 		return FailureInvalidOptions, ExitUsage
+	case errors.Is(err, moduleerrors.ErrInvalidSourceInput):
+		return FailureSourceInput, ExitUsage
+	case errors.Is(err, moduleerrors.ErrSourceMetadataMissing):
+		return FailureSourceMetadata, ExitUsage
+	case errors.Is(err, moduleerrors.ErrSourceAcquisition):
+		return FailureAcquisition, ExitFailure
 	case errors.Is(err, moduleerrors.ErrInvalidDefinition):
 		return FailureDefinition, ExitUsage
 	case errors.Is(err, moduleerrors.ErrImageSource):
@@ -101,26 +122,28 @@ func classify(err error) (string, int) {
 // generateOptions holds the parsed `module generate` flag values of
 // one execution.
 type generateOptions struct {
-	name              nonEmptyValue
-	instanceName      nonEmptyValue
-	initContainer     nonEmptyValue
+	sources           sourceflags.Options
 	relatedImagesFile string
-	valuesFile        singleValue
-	values            []string
 	output            nonEmptyValue
+	timeout           time.Duration
 }
 
-// NewGenerateCommand binds flags to the supplied action and writes
-// its result.
+// NewGenerateCommand binds flags to the supplied actions and writes
+// their result.
 func NewGenerateCommand(run Run) *cobra.Command {
-	options := generateOptions{}
+	options := generateOptions{
+		timeout: DefaultTimeout,
+	}
 
 	command := &cobra.Command{
-		Use:   "generate SOURCE_DIR",
-		Short: "Infer one module definition from local manifests",
-		Long: "Renders the local Helm chart or Kustomize tree at " +
-			"SOURCE_DIR offline and infers a minimal " +
+		Use:   "generate [SOURCE_DIR]",
+		Short: "Infer one module definition from local or remote manifests",
+		Long: "Renders the Helm chart or Kustomize tree at SOURCE_DIR — " +
+			"or at the module source named by --source: a local path " +
+			"or a git, image, or fs URI — offline and infers a minimal " +
 			"PlatformModuleDefinition from the rendered objects. " +
+			"Exactly one source form is accepted: the positional " +
+			"directory or --source, never both. " +
 			"Discovery is strict: the source must render exactly one " +
 			"CustomResourceDefinition with a single served storage " +
 			"version and exactly one Deployment; the module name " +
@@ -130,56 +153,80 @@ func NewGenerateCommand(run Run) *cobra.Command {
 			"an explicit --init-container is mandatory whenever the " +
 			"Deployment has init containers. The generated definition " +
 			"is validated with the same checks as module lint before " +
-			"any output. Output defaults to stdout; a file path is " +
+			"any output, all under one overall --timeout budget. " +
+			"Output defaults to stdout; a file path is " +
 			"created once with 0600 permissions and never " +
 			"overwritten. Exits 0 on success, 1 on render, " +
-			"validation, output, or cancellation failures, and 2 on " +
-			"usage, definition, or image-file errors.",
-		Args:          cobra.ExactArgs(1),
+			"validation, output, acquisition, or cancellation " +
+			"failures, and 2 on usage, definition, image-file, or " +
+			"source input errors.",
+		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(command *cobra.Command, args []string) error {
-			return options.execute(command, run, args[0])
+			return options.execute(command, run, args)
 		},
 	}
 
 	flags := command.Flags()
-	flags.Var(&options.name, "name",
-		"module name; defaults to the lowercase CRD kind")
-	flags.Var(&options.instanceName, "instance-name",
-		"module instance name; defaults to the module name")
-	flags.Var(&options.initContainer, "init-container",
-		"controller init container name; required when the rendered Deployment has init containers")
+	options.sources.Register(flags)
 	flags.StringVar(&options.relatedImagesFile, "related-images-file", "",
 		"YAML file of related image sources; only the names are copied (no automatic discovery)")
-	flags.Var(&options.valuesFile, "values-file",
-		"Helm values file; a single nonempty occurrence (Helm sources only)")
-	flags.StringArrayVar(&options.values, "values", nil,
-		"ordered Helm set expression, each preserved verbatim including commas; repeatable (Helm sources only)")
 	flags.Var(&options.output, "output",
 		"destination: stdout (default) or a file path created once with 0600 permissions")
+	flags.DurationVar(&options.timeout, "timeout", DefaultTimeout,
+		"overall invocation budget, including acquisition, inference, and publication; positive, and shortened by any earlier caller deadline")
 
 	return command
 }
 
-func (o generateOptions) execute(command *cobra.Command, run Run, source string) error {
-	options := generator.Options{
-		SourceDir:         source,
-		Name:              o.name.value,
-		InstanceName:      o.instanceName.value,
-		InitContainer:     o.initContainer.value,
-		RelatedImagesFile: o.relatedImagesFile,
-		ValuesFile:        o.valuesFile.value,
-		Values:            o.values,
-		Output:            o.output.value,
+func (o generateOptions) execute(
+	command *cobra.Command,
+	run Run,
+	args []string,
+) error {
+	// Flag-level input is validated before any acquisition, without
+	// echoing flag values: occurrence violations name their flag only.
+	if err := o.sources.Check(); err != nil {
+		return err
 	}
 
-	result, err := run(command.Context(), options)
+	if o.timeout <= 0 {
+		return moduleerrors.New(
+			moduleerrors.ErrInvalidGenerateOptions,
+			fmt.Sprintf("invalid generate options: --timeout must be positive, got %s", o.timeout),
+		)
+	}
+
+	positional := ""
+	hasPositional := len(args) == 1
+	if hasPositional {
+		positional = args[0]
+	}
+
+	locator := o.sources.Source()
+
+	identity := positional
+	request := o.sources.Input()
+	request.RelatedImagesFile = o.relatedImagesFile
+	request.Output = o.output.value
+	request.Timeout = o.timeout
+	if locator != "" {
+		identity = source.SafeDisplay(locator)
+	}
+	if hasPositional {
+		request.SourceDir = positional
+	}
+	if hasPositional == (locator != "") {
+		return moduleerrors.New(moduleerrors.ErrInvalidGenerateOptions, "pass one positional source directory or --source")
+	}
+	result, err := run(command.Context(), request)
+
 	if err != nil {
 		category, code := classify(err)
 
 		if _, writeErr := fmt.Fprintf(command.ErrOrStderr(), "module generate %s: %s: %s\n",
-			source, category, err); writeErr != nil {
+			identity, category, err); writeErr != nil {
 			return &exit.Error{
 				Code: ExitFailure,
 				Err:  errors.Join(err, fmt.Errorf("write failure summary: %w", writeErr)),

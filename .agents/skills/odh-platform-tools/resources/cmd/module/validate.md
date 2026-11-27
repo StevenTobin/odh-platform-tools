@@ -1,76 +1,24 @@
-# Validate a running module (live, read-only)
+# Validate a running module
 
-`module validate` loads one `PlatformModuleDefinition` and checks the
-running module it describes against the platform contract. It is
-strictly read-only — it never renders, applies, or mutates anything —
-and it does **not** render the definition's manifests: rendering
-sources and image tokens are not required, so the same definition
-file used for deploy can be validated from a machine that has neither
-the chart nor the Kustomize tree. A matching report is evidence about
-what the cluster serves, not a change to it.
-
-Shared setup, the pinned `go run` invocation, and connection-safety
-rules are defined in [the module onboarding](../module.md).
-
-## Prerequisites and inputs
-
-- The module must be deployed and its instance applied: see
-  [deploy](deploy.md).
-- The definition file (the same one used for deploy).
-- Read-only access on the target cluster: API discovery for the
-  module's group/version, plus `get` on the module custom resource,
-  the controller Deployment, and the platform ConfigMap
-  (`odh-<definition-name>-config`) in the resolved namespace. No CRD
-  object is read and nothing is written.
-- An explicitly selected target: pass `--kubeconfig`, `--context`,
-  and `--namespace` for every invocation rather than relying on
-  ambient context. The namespace resolves with kubectl semantics
-  (explicit flag, else context namespace, else `default`) inside the
-  timed action.
-
-Validate is safe to run without further approval because it only
-reads, but it still names a cluster: confirm the target the same way
-you would before deploy.
-
-## Invocation
+Pass the live PlatformModuleDefinition name. The command reads the
+completed deployment record and polls the platform contract within one
+overall timeout. Redeploy if the record is missing or stale.
 
 ```sh
 go run "github.com/lburgazzoli/odh-platform-tools/cmd@${ODH_TOOLS_REF:?pin ODH_TOOLS_REF}" \
-  module validate \
-  --config <definition.yaml> \
-  --kubeconfig <kubeconfig> --context <context> --namespace <namespace>
+  module validate <definition-name> --timeout 5m \
+  --kubeconfig <kubeconfig> --context <context> --output json
 ```
 
-| Flag | Default | Meaning |
-|------|---------|---------|
-| `--config` | — | Definition file (required) |
-| `--timeout` | `30s` | Overall budget: connection, discovery, reads, and waiting; must be positive |
-| `--output` | `text` | Report format: `text` or `json` |
+The deployment record supplies the controller namespaces. The default
+validation timeout is 30 seconds. Validation is read-only and needs
+discovery and get access to the definition, instance, controller
+Deployments, and platform ConfigMap.
 
-There is **no `--wait` flag**. Waiting is automatic: the first
-observation cycle runs immediately, and cycles repeat at a one-second
-interval under the single overall `--timeout` budget until every
-check passes in one cycle or the budget expires. A bounded CI
-pipeline that allows for slow rollouts raises the budget instead of
-retrying forever:
+## Checks
 
-```sh
-# Bounded CI example: allow up to five minutes, still a hard deadline
-go run "github.com/lburgazzoli/odh-platform-tools/cmd@${ODH_TOOLS_REF:?pin ODH_TOOLS_REF}" \
-  module validate --config <definition.yaml> --timeout 5m \
-  --kubeconfig <kubeconfig> --context <context> --namespace <namespace> \
-  --output json
-```
-
-An earlier caller deadline shortens the budget. Local setup —
-kubeconfig loading, file reads, exec-based credential plugins — is
-not hard-interruptible and may block past the deadline; the inherited
-`--request-timeout` bounds each single request and never extends the
-budget.
-
-## The ten checks
-
-Every invocation reports the same ten checks, each `pass`, `fail`
+Each observation includes four module checks, four checks per controller
+placement, and two platform checks. Each reports `pass`, `fail`
 (an observed defect or not-yet-healthy state), `skipped` (a required
 input is unavailable), or `error` (the read itself failed):
 
@@ -81,9 +29,9 @@ input is unavailable), or `error` (the read itself failed):
 | `MODULE_CONTRACT` | Observed status is structurally valid: phase, observedGeneration, conditions, releases | Mapping or custom resource unavailable |
 | `MODULE_READY` | Current `status.observedGeneration`, `Ready=True`, `ProvisioningSucceeded=True`, `status.phase == Ready` | Mapping or custom resource unavailable |
 | `DEPLOYMENT` | The controller Deployment exists, is not terminating or scaled to zero, has a current generation, all replicas updated/ready/available, and no `ProgressDeadlineExceeded` | Namespace unresolved |
-| `CONTROLLER_IMAGE` | The controller container runs the defined image: literal must match exactly; a `{{SOURCE}}` token must have resolved to a nonempty image that is not the raw token | No defined controller image, or Deployment unavailable |
-| `INIT_CONTAINER` | The configured init container exists and runs the controller image (or its own when the definition gives it one) | Definition configures no init container, or Deployment unavailable |
-| `RELATED_IMAGES` | Every declared related image is a nonempty env var on the controller container | Definition declares none, or Deployment unavailable |
+| `CONTROLLER_IMAGE` | The controller container runs the recorded effective image | No defined controller image, or Deployment unavailable |
+| `INIT_CONTAINER` | The selected init container runs its recorded image. Passes as not applicable if the record selects none. | Deployment unavailable when an init container is selected |
+| `RELATED_IMAGES` | The controller environment matches the recorded related-image values. Passes as not applicable if the record declares none. | Deployment unavailable when related images are declared |
 | `PLATFORM_CONFIG` | The `odh-<definition-name>-config` ConfigMap exists with a valid semantic version at `data.platformVersion` | Namespace unresolved |
 | `PLATFORM_CONSUMED` | The module reports a `platform` release whose normalized version equals the ConfigMap's normalized version | Custom resource or structurally valid releases unavailable |
 
@@ -136,8 +84,8 @@ skips, and retained checks included — followed by the failure line;
 execution failures also print one summary line to stderr.
 
 - Exit 0 only when every check passes.
-- Exit 1 for findings, runtime, timeout (`timeout`), or cancellation
-  (`cancelled`) failures.
+- Exit 1 for findings, an unavailable installation or deployment record,
+  runtime failures, timeout, or cancellation.
 - Exit 2 for usage, invalid options, or definition input errors
   (`invalid-options`, `definition`).
 - Through `go run`, nonzero CLI exits normally surface as wrapper

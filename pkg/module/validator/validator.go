@@ -26,6 +26,7 @@ import (
 
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
@@ -67,37 +68,21 @@ const (
 	StatusError = "error"
 )
 
-// Options configures one validation invocation. The namespace is optional
-// here: the command resolves it and re-validates it before observing the
-// cluster, so option validation must not require it.
+// Options selects a live definition and bounds validation.
 type Options struct {
-	// DefinitionFile is the required, explicit module definition path.
-	DefinitionFile string
-
-	// Namespace is optional until the command resolves it.
-	Namespace string
-
-	// Timeout is the overall budget; it must be positive.
+	Name    string
 	Timeout time.Duration
 }
 
-// Validate checks invocation settings, distinct from definition validity.
-// The namespace may be unresolved at this boundary.
+// Validate checks the name and timeout.
 func (o Options) Validate() error {
-	switch {
-	case strings.TrimSpace(o.DefinitionFile) == "":
-		return moduleerrors.New(
-			moduleerrors.ErrInvalidValidateOptions,
-			"validation requires a definition file (--config)",
-		)
-	case o.Timeout <= 0:
-		return moduleerrors.New(
-			moduleerrors.ErrInvalidValidateOptions,
-			fmt.Sprintf("validation timeout must be positive, got %s", o.Timeout),
-		)
-	default:
-		return nil
+	if errs := apivalidation.NameIsDNSSubdomain(o.Name, false); len(errs) > 0 {
+		return moduleerrors.New(moduleerrors.ErrInvalidValidateOptions, "invalid definition name: "+strings.Join(errs, "; "))
 	}
+	if o.Timeout <= 0 {
+		return moduleerrors.New(moduleerrors.ErrInvalidValidateOptions, fmt.Sprintf("validation timeout must be positive, got %s", o.Timeout))
+	}
+	return nil
 }
 
 // Selectors identifies every object one validation observes. It is derived
@@ -118,38 +103,6 @@ type Selectors struct {
 
 	// ConfigMapName is the derived platform ConfigMap name.
 	ConfigMapName string
-
-	// Controller carries the controller Deployment's pod-template
-	// expectations the controller checks judge.
-	Controller ControllerExpectations
-}
-
-// ControllerExpectations carries what the controller Deployment's pod
-// template must satisfy, mirroring what the deployer's inject action
-// establishes: the main container's image is the defined controller
-// image — a literal reference or a whole {{SOURCE}} token resolved at
-// deploy time — the configured init container runs the same resolved
-// image unless the definition gives it its own, and every declared
-// related image is injected as an env var on the main container.
-type ControllerExpectations struct {
-	// ContainerName is the controller main container name.
-	ContainerName string
-
-	// ContainerImage is the defined controller image: a literal
-	// reference or a whole {{SOURCE}} token.
-	ContainerImage string
-
-	// InitContainerName is the defined init container name; empty
-	// means the definition configures none.
-	InitContainerName string
-
-	// InitContainerImage is the defined init container image; empty
-	// means the controller image applies.
-	InitContainerImage string
-
-	// RelatedImages lists the related image env var names the
-	// definition declares; empty means none.
-	RelatedImages []string
 }
 
 // SelectorsFromDefinition derives selectors from a loaded, defaulted
@@ -161,34 +114,7 @@ func SelectorsFromDefinition(definition v1alpha1.PlatformModuleDefinition) Selec
 		ModuleName:     definition.Spec.Instance.Name,
 		DeploymentName: definition.ControllerDeploymentName(),
 		ConfigMapName:  adapt.PlatformConfigName(definition.Name),
-		Controller:     ControllerExpectationsFromDefinition(definition),
 	}
-}
-
-// ControllerExpectationsFromDefinition derives the controller
-// pod-template expectations from a loaded, defaulted definition. The
-// container name falls back to the same default the loader applies.
-func ControllerExpectationsFromDefinition(definition v1alpha1.PlatformModuleDefinition) ControllerExpectations {
-	expectations := ControllerExpectations{
-		ContainerName: v1alpha1.DefaultMainContainerName,
-	}
-
-	if container := definition.Spec.Controller.Deployment.Container; container != nil {
-		if container.Name != "" {
-			expectations.ContainerName = container.Name
-		}
-
-		expectations.ContainerImage = container.Image
-	}
-
-	if init := definition.Spec.Controller.Deployment.InitContainer; init != nil {
-		expectations.InitContainerName = init.Name
-		expectations.InitContainerImage = init.Image
-	}
-
-	expectations.RelatedImages = definition.Spec.RelatedImages
-
-	return expectations
 }
 
 // ValidateSelectors checks the local inputs validation needs before any
@@ -322,6 +248,32 @@ type Result struct {
 
 	// Checks are ordered by the stable check order.
 	Checks []CheckResult
+
+	// Installation reports the recorded installation the cycle
+	// validated: definition identity, attempt, recorded generation,
+	// and apply phase. It is nil unless the cycle came from recorded
+	// validation; the apply phase is informational, never a readiness
+	// verdict.
+	Installation *InstallationSummary
+}
+
+// InstallationSummary is the recorded-installation metadata one
+// recorded validation reports.
+type InstallationSummary struct {
+	// DefinitionName is the live PlatformModuleDefinition name.
+	DefinitionName string
+
+	// UID is the live definition's server-assigned UID.
+	UID types.UID
+
+	// AttemptID is the deployment attempt the record belongs to.
+	AttemptID string
+
+	// RecordedGeneration is the record's observedGeneration.
+	RecordedGeneration int64
+
+	// Phase is the record's apply phase: Applying, Applied, or Failed.
+	Phase v1alpha1.DeploymentPhase
 }
 
 // Passed reports whether every check in the cycle passed. A skipped or

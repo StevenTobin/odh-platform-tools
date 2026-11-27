@@ -20,9 +20,13 @@ import (
 
 	"github.com/lburgazzoli/gomega-matchers/pkg/matchers/jq"
 
+	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/deployer"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 )
+
+// runDefinitionGVK is the persisted definition's read identity.
+var runDefinitionGVK = toolApi.GroupVersion.WithKind(toolApi.Kind)
 
 // runDefinitionWrite is the persisted definition's write identity
 // substring.
@@ -836,4 +840,64 @@ func TestDeployChainHelmMalformedEnvFailsRender(t *testing.T) {
 	g.Expect(result.Owner).To(BeNil())
 	g.Expect(result.ApplyCompleted).To(BeFalse())
 	g.Expect(harness.writes).To(BeEmpty())
+}
+
+// TestDeployChainPersistsDeploymentRecord proves the resolved
+// deployment attempt is published on the live definition through the
+// status subresource: the attempt identity, observed generation,
+// applied phase, recorded namespace and platform version, and every
+// controller placement with its effective images and declared
+// related-image values. A redeploy supersedes the record with a fresh
+// attempt identity.
+func TestDeployChainPersistsDeploymentRecord(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	root := t.TempDir()
+	writeDeployHelmModule(t, root)
+
+	harness := newDeployHarness(t)
+
+	options := deployOptions(root)
+	options.RelatedImagesFile = runImagesFile(t, root, runImagesYAML)
+
+	result, err := harness.deploy(t.Context(), options)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.ApplyCompleted).To(BeTrue())
+
+	definition := harness.stored(t, runDefinitionGVK, "", "synthetic")
+	g.Expect(definition.Object).To(SatisfyAll(
+		jq.Match(`.status.deployment.attemptID != null and .status.deployment.attemptID != ""`),
+		jq.Match(`.status.deployment.phase == "Applied"`),
+		jq.Match(`.status.deployment.namespace == "run-namespace"`),
+		jq.Match(`.status.deployment.platformVersion == "2.19.0"`),
+		jq.Match(`.status.deployment.observedGeneration != null`),
+		jq.Match(`.status.deployment.controllers | length == 1`),
+		jq.Match(`.status.deployment.controllers[0].namespace == "run-namespace"`),
+		jq.Match(`.status.deployment.controllers[0].name == "synthetic-controller"`),
+		jq.Match(`.status.deployment.controllers[0].container.name == "manager"`),
+		jq.Match(`.status.deployment.controllers[0].container.image == "quay.io/example/controller:v1"`),
+		jq.Match(`.status.deployment.controllers[0].initContainer.name == "installer"`),
+		jq.Match(`.status.deployment.controllers[0].initContainer.image == "quay.io/example/controller:v1"`),
+		jq.Match(`.status.deployment.controllers[0].relatedImages == `+
+			`[{"name":"RELATED_IMAGE_ALPHA","value":"quay.io/example/alpha:v3"}]`),
+	))
+
+	firstAttempt := definition.Object["status"].(map[string]any)["deployment"].(map[string]any)["attemptID"]
+
+	// A redeploy supersedes the record with a fresh attempt identity
+	// while the phase and recorded settings stay stable.
+	rerun, err := harness.deploy(t.Context(), options)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(rerun.ApplyCompleted).To(BeTrue())
+
+	redeployed := harness.stored(t, runDefinitionGVK, "", "synthetic")
+	g.Expect(redeployed.Object).To(SatisfyAll(
+		jq.Match(`.status.deployment.phase == "Applied"`),
+		jq.Match(`.status.deployment.controllers | length == 1`),
+	))
+
+	secondAttempt := redeployed.Object["status"].(map[string]any)["deployment"].(map[string]any)["attemptID"]
+	g.Expect(secondAttempt).NotTo(Equal(firstAttempt))
 }

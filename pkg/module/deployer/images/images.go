@@ -34,14 +34,50 @@ func Load(path string, keys []string) (map[string]string, error) {
 	var file api.RelatedImagesConfig
 	if path != "" {
 		if err := config.LoadFromPath(path, &file); err != nil {
-			return nil, moduleerrors.New(
-				moduleerrors.ErrImageSource,
-				"invalid related images file "+path,
-				moduleerrors.WithCause(err),
-			)
+			return nil, imageFileFailure(path, err)
 		}
 	}
 
+	return resolveSources(file, keys)
+}
+
+// Snapshot resolves related images and tokens in both controller image fields.
+// Only RelatedImages controls which values are injected as environment variables.
+func Snapshot(path string, definition toolApi.PlatformModuleDefinition) (map[string]string, error) {
+	return Load(path, snapshotKeys(definition))
+}
+
+// snapshotKeys collects the names a snapshot resolves: the definition's
+// related images plus both controller image tokens.
+func snapshotKeys(definition toolApi.PlatformModuleDefinition) []string {
+	keys := make([]string, 0, len(definition.Spec.RelatedImages)+2)
+	keys = append(keys, definition.Spec.RelatedImages...)
+
+	if container := definition.Spec.Controller.Deployment.Container; container != nil {
+		if key, ok := ImageSourceKey(container.Image); ok {
+			keys = append(keys, key)
+		}
+	}
+	if init := definition.Spec.Controller.Deployment.InitContainer; init != nil {
+		if key, ok := ImageSourceKey(init.Image); ok {
+			keys = append(keys, key)
+		}
+	}
+
+	return keys
+}
+
+// imageFileFailure classifies an unreadable related images file.
+func imageFileFailure(path string, err error) error {
+	return moduleerrors.New(
+		moduleerrors.ErrImageSource,
+		"invalid related images file "+path,
+		moduleerrors.WithCause(err),
+	)
+}
+
+// resolveSources merges file values with environment precedence.
+func resolveSources(file api.RelatedImagesConfig, keys []string) (map[string]string, error) {
 	fileValues := make(map[string]string, len(file.RelatedImages))
 	for _, entry := range file.RelatedImages {
 		fileValues[entry.Name] = entry.Value
@@ -60,26 +96,6 @@ func Load(path string, keys []string) (map[string]string, error) {
 	}
 
 	return values, nil
-}
-
-// Snapshot resolves related images and tokens in both controller image fields.
-// Only RelatedImages controls which values are injected as environment variables.
-func Snapshot(path string, definition toolApi.PlatformModuleDefinition) (map[string]string, error) {
-	keys := make([]string, 0, len(definition.Spec.RelatedImages)+2)
-	keys = append(keys, definition.Spec.RelatedImages...)
-
-	if container := definition.Spec.Controller.Deployment.Container; container != nil {
-		if key, ok := ImageSourceKey(container.Image); ok {
-			keys = append(keys, key)
-		}
-	}
-	if init := definition.Spec.Controller.Deployment.InitContainer; init != nil {
-		if key, ok := ImageSourceKey(init.Image); ok {
-			keys = append(keys, key)
-		}
-	}
-
-	return Load(path, keys)
 }
 
 var imageTokenPattern = regexp.MustCompile(`^\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}$`)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -15,6 +16,7 @@ import (
 
 	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/util/option"
 )
 
@@ -926,4 +928,71 @@ func TestLoadPropagatesDeadline(t *testing.T) {
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
 	g.Expect(errors.Is(err, moduleerrors.ErrInvalidDefinition)).To(BeFalse())
+}
+
+// TestLoadResolvedDecodesFromResolvedInput proves a definition reads
+// from a resolved source input's filesystem at its entry, applies
+// placement defaults, and never inspects the manifests path it
+// carries: the authored remote path stays an unread string.
+func TestLoadResolvedDecodesFromResolvedInput(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	tree := fstest.MapFS{
+		"module/definition.yaml": &fstest.MapFile{Data: []byte(helmDefinitionYAML)},
+	}
+
+	resolved, err := source.NewResolved(tree, "module/definition.yaml",
+		source.NewOrigin("git://example.com/team/module.git",
+			source.WithRepository("https://example.com/team/module.git"),
+			source.WithCommit("0123456789abcdef0123456789abcdef01234567")))
+	g.Expect(err).NotTo(HaveOccurred())
+
+	definition, err := LoadResolved(t.Context(), resolved)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(definition.Name).To(Equal("synthetic"))
+	g.Expect(definition.Spec.Instance.Name).To(Equal("synthetic"))
+	g.Expect(definition.Spec.Manifests.Helm.Path).To(Equal("./manifests/chart"))
+	g.Expect(definition.Spec.Controller.Deployment.Container.Name).
+		To(Equal(toolApi.DefaultMainContainerName))
+}
+
+// TestLoadResolvedPropagatesCancellation proves a canceled context
+// retains its identity through the resolved entrypoint.
+func TestLoadResolvedPropagatesCancellation(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	tree := fstest.MapFS{
+		"module/definition.yaml": &fstest.MapFile{Data: []byte(helmDefinitionYAML)},
+	}
+
+	resolved, err := source.NewResolved(tree, "module/definition.yaml",
+		source.NewOrigin("test"))
+	g.Expect(err).NotTo(HaveOccurred())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = LoadResolved(ctx, resolved)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(errors.Is(err, context.Canceled)).To(BeTrue())
+}
+
+// TestLoadResolvedRejectsUnreadableEntries proves read failures
+// classify as invalid definitions, exactly like the path entrypoint.
+func TestLoadResolvedRejectsUnreadableEntries(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	resolved, err := source.NewResolved(fstest.MapFS{},
+		"module/absent.yaml", source.NewOrigin("test"))
+	g.Expect(err).NotTo(HaveOccurred())
+
+	_, err = LoadResolved(t.Context(), resolved)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(errors.Is(err, moduleerrors.ErrInvalidDefinition)).To(BeTrue())
 }

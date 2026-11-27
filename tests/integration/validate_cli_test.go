@@ -36,9 +36,9 @@ func TestCLIValidateSuccess(t *testing.T) {
 
 			g := NewWithT(t)
 
-			definition := writeValidateDefinition(t)
+			definition := validateDefinitionName
 
-			outcome := runValidateCLI(t, healthyValidateAPI(), definition, format...)
+			outcome := runValidateCLIName(t, healthyValidateAPI(), definition, format...)
 
 			g.Expect(outcome.exitCode).To(Equal(0), outcome.stderr)
 			g.Expect(outcome.stderr).To(BeEmpty())
@@ -51,14 +51,23 @@ func TestCLIValidateSuccess(t *testing.T) {
 				g.Expect(report.Definition).To(Equal(definition))
 				g.Expect(report.Failure).To(BeNil())
 
-				g.Expect(report.Checks).To(HaveLen(7))
+				g.Expect(report.Checks).To(HaveLen(10))
 				for i := range report.Checks {
 					g.Expect(report.Checks[i].Status).To(Equal(validator.StatusPass),
 						"check %s", report.Checks[i].ID)
 				}
 
 				g.Expect(report.Checks[0].ID).To(Equal(validator.CheckModuleAPI))
-				g.Expect(report.Checks[6].ID).To(Equal(validator.CheckPlatformConsumed))
+				g.Expect(report.Checks[9].ID).To(Equal(validator.CheckPlatformConsumed))
+
+				// The installation summary is the live definition and
+				// its recorded attempt.
+				g.Expect(report.Installation).NotTo(BeNil())
+				g.Expect(report.Installation.Definition).To(Equal(validateDefinitionName))
+				g.Expect(report.Installation.UID).To(Equal(validateDefinitionUID))
+				g.Expect(report.Installation.AttemptID).To(Equal(validateAttemptID))
+				g.Expect(report.Installation.Generation).To(Equal(int64(2)))
+				g.Expect(report.Installation.Phase).To(Equal("Applied"))
 
 				return
 			}
@@ -96,7 +105,7 @@ func TestCLIValidateWaitsUntilHealthy(t *testing.T) {
 		validateOK(validateHealthyConfigMapJSON),
 	}
 
-	outcome := runValidateCLI(t, api, writeValidateDefinition(t))
+	outcome := runValidateCLIName(t, api, validateDefinitionName)
 
 	g.Expect(outcome.exitCode).To(Equal(0), outcome.stderr)
 	g.Expect(outcome.stderr).To(BeEmpty())
@@ -117,7 +126,7 @@ func TestCLIValidateMissingAPIBecomesDiscoverable(t *testing.T) {
 		validateOK(validateDiscoveryJSON),
 	}
 
-	outcome := runValidateCLI(t, api, writeValidateDefinition(t))
+	outcome := runValidateCLIName(t, api, validateDefinitionName)
 
 	g.Expect(outcome.exitCode).To(Equal(0), outcome.stderr)
 	g.Expect(outcome.stdout).To(ContainSubstring(": pass"))
@@ -137,7 +146,7 @@ func TestCLIValidateModuleCreatedDuringInvocation(t *testing.T) {
 		validateOK(validateHealthyModuleJSON),
 	}
 
-	outcome := runValidateCLI(t, api, writeValidateDefinition(t))
+	outcome := runValidateCLIName(t, api, validateDefinitionName)
 
 	g.Expect(outcome.exitCode).To(Equal(0), outcome.stderr)
 	g.Expect(outcome.stdout).To(ContainSubstring(": pass"))
@@ -156,7 +165,7 @@ func TestCLIValidateTimeoutWithFindings(t *testing.T) {
 	api.module = []validateResponse{validateMissing()}
 	api.deployment = []validateResponse{validateOK(validateScaledZeroDeploymentJSON)}
 
-	outcome := runValidateCLI(t, api, writeValidateDefinition(t),
+	outcome := runValidateCLIName(t, api, validateDefinitionName,
 		"--timeout", "2s", "--output", "json")
 
 	g.Expect(outcome.exitCode).To(Equal(1))
@@ -196,12 +205,12 @@ func TestCLIValidateHoldsNegativeStateThenRecovers(t *testing.T) {
 
 	g := NewWithT(t)
 
-	definition := writeValidateDefinition(t)
+	definition := validateDefinitionName
 
 	api := healthyValidateAPI()
 	api.module = []validateResponse{validateOK(validateUnreadyModuleJSON)}
 
-	first := runValidateCLI(t, api, definition, "--timeout", "2s", "--output", "json")
+	first := runValidateCLIName(t, api, definition, "--timeout", "2s", "--output", "json")
 
 	g.Expect(first.exitCode).To(Equal(1))
 	g.Expect(first.stderr).To(ContainSubstring("timeout"))
@@ -225,7 +234,7 @@ func TestCLIValidateHoldsNegativeStateThenRecovers(t *testing.T) {
 	g.Expect(statuses[validator.CheckPlatformConsumed].Status).To(Equal(validator.StatusPass))
 
 	// Restoring the state makes a second invocation succeed.
-	second := runValidateCLI(t, healthyValidateAPI(), definition)
+	second := runValidateCLIName(t, healthyValidateAPI(), definition)
 
 	g.Expect(second.exitCode).To(Equal(0), second.stderr)
 	g.Expect(second.stdout).To(ContainSubstring(": pass"))
@@ -278,7 +287,7 @@ func TestCLIValidateStaleAndMalformedModule(t *testing.T) {
 			api := healthyValidateAPI()
 			api.module = []validateResponse{validateOK(test.body)}
 
-			outcome := runValidateCLI(t, api, writeValidateDefinition(t),
+			outcome := runValidateCLIName(t, api, validateDefinitionName,
 				"--timeout", "2s", "--output", "json")
 
 			g.Expect(outcome.exitCode).To(Equal(1))
@@ -321,7 +330,7 @@ func TestCLIValidateRequestTimeoutIsRuntime(t *testing.T) {
 
 	started := time.Now()
 
-	outcome := runValidateCLI(t, api, writeValidateDefinition(t),
+	outcome := runValidateCLIName(t, api, validateDefinitionName,
 		"--timeout", "30s", "--request-timeout", "1s", "--output", "json")
 
 	g.Expect(outcome.exitCode).To(Equal(1))
@@ -350,7 +359,7 @@ func TestCLIValidateDeniedReadIsRuntime(t *testing.T) {
 
 	started := time.Now()
 
-	outcome := runValidateCLI(t, api, writeValidateDefinition(t),
+	outcome := runValidateCLIName(t, api, validateDefinitionName,
 		"--timeout", "30s", "--output", "json")
 
 	g.Expect(outcome.exitCode).To(Equal(1))
@@ -373,43 +382,6 @@ func TestCLIValidateDeniedReadIsRuntime(t *testing.T) {
 	g.Expect(statuses[validator.CheckDeployment].Status).To(Equal(validator.StatusPass))
 }
 
-// TestCLIValidateInvalidInputNeverContactsCluster proves invalid
-// local input exits 2 before any endpoint contact.
-func TestCLIValidateInvalidInputNeverContactsCluster(t *testing.T) {
-	t.Parallel()
-
-	t.Run("invalid definition", func(t *testing.T) {
-		t.Parallel()
-
-		g := NewWithT(t)
-
-		api := healthyValidateAPI()
-
-		definition := writeValidateDefinitionContent(t, validateDefinitionNoTypeYAML)
-
-		outcome := runValidateCLI(t, api, definition)
-
-		g.Expect(outcome.exitCode).To(Equal(2))
-		g.Expect(outcome.stderr).To(ContainSubstring("definition"))
-		g.Expect(api.requestCount()).To(Equal(0))
-	})
-
-	t.Run("invalid options", func(t *testing.T) {
-		t.Parallel()
-
-		g := NewWithT(t)
-
-		api := healthyValidateAPI()
-
-		outcome := runValidateCLI(t, api, writeValidateDefinition(t),
-			"--timeout", "0")
-
-		g.Expect(outcome.exitCode).To(Equal(2))
-		g.Expect(outcome.stderr).To(ContainSubstring("invalid-options"))
-		g.Expect(api.requestCount()).To(Equal(0))
-	})
-}
-
 // TestCLIValidateCancellation proves an interrupt during a blocked
 // context-aware read ends the process promptly with the cancellation
 // classification and a valid final report. The signal follows a
@@ -423,9 +395,9 @@ func TestCLIValidateCancellation(t *testing.T) {
 	api := healthyValidateAPI()
 	api.discovery = []validateResponse{validateHeld()}
 
-	definition := writeValidateDefinition(t)
+	definition := validateDefinitionName
 
-	outcome := startValidateCLI(t, api, definition, func(command *exec.Cmd) {
+	outcome := startValidateCLIInput(t, api, []string{definition}, func(command *exec.Cmd) {
 		// Barrier: wait until the endpoint has served the blocked
 		// read before signaling, so the signal lands during the
 		// blocked request rather than before it.
@@ -445,5 +417,10 @@ func TestCLIValidateCancellation(t *testing.T) {
 	g.Expect(report.Failure).NotTo(BeNil())
 	g.Expect(report.Failure.Category).To(Equal("cancelled"))
 	g.Expect(report.Namespace).To(Equal(validateNamespace))
-	g.Expect(report.Checks).To(HaveLen(7))
+
+	// The cancelled first cycle collected only the module and platform
+	// checks: the discovery read was interrupted and the controller
+	// observations were never attempted, so no controller check
+	// appears in the partial report.
+	g.Expect(report.Checks).To(HaveLen(6))
 }

@@ -17,12 +17,15 @@ limitations under the License.
 package generator
 
 import (
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
 	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 )
 
 // chartMarker is the Helm backend marker at a module source root.
@@ -67,15 +70,20 @@ func resolveSourceDir(source string) (string, error) {
 	return absolute, nil
 }
 
-// detectBackend returns the manifest backend marked at the source
-// root. Exactly one marker family must be present, carrying at most
-// one Kustomize marker; there is no recursive discovery.
-func detectBackend(sourceDir string) (toolApi.Format, error) {
-	chart := markerPresent(sourceDir, chartMarker)
+// detectBackend returns the manifest backend marked at the selected
+// root of a resolved module source, reading the source's own
+// filesystem. Exactly one marker family must be present, carrying at
+// most one Kustomize marker; there is no recursive discovery.
+func detectBackend(base source.Resolved) (toolApi.Format, error) {
+	filesystem := base.Filesystem()
+	root := base.Entry()
+	display := base.Origin().Display()
+
+	chart := markerPresent(filesystem, root, chartMarker)
 
 	kustomizations := make([]string, 0, len(kustomizeMarkers))
 	for _, marker := range kustomizeMarkers {
-		if markerPresent(sourceDir, marker) {
+		if markerPresent(filesystem, root, marker) {
 			kustomizations = append(kustomizations, marker)
 		}
 	}
@@ -84,14 +92,14 @@ func detectBackend(sourceDir string) (toolApi.Format, error) {
 	case chart && len(kustomizations) > 0:
 		return "", moduleerrors.New(
 			moduleerrors.ErrInvalidDefinition,
-			"module source "+sourceDir+" declares both Helm and Kustomize markers",
+			"module source "+display+" declares both Helm and Kustomize markers",
 		)
 	case chart:
 		return toolApi.FormatHelm, nil
 	case len(kustomizations) > 1:
 		return "", moduleerrors.New(
 			moduleerrors.ErrInvalidDefinition,
-			"module source "+sourceDir+" declares duplicate Kustomize markers: "+
+			"module source "+display+" declares duplicate Kustomize markers: "+
 				strings.Join(kustomizations, ", "),
 		)
 	case len(kustomizations) == 1:
@@ -99,14 +107,15 @@ func detectBackend(sourceDir string) (toolApi.Format, error) {
 	default:
 		return "", moduleerrors.New(
 			moduleerrors.ErrInvalidDefinition,
-			"module source "+sourceDir+" has no Helm chart or Kustomization at its root",
+			"module source "+display+" has no Helm chart or Kustomization at its root",
 		)
 	}
 }
 
-// markerPresent reports a regular marker file at the source root.
-func markerPresent(sourceDir string, marker string) bool {
-	info, err := os.Stat(filepath.Join(sourceDir, marker))
+// markerPresent reports a regular marker file at the selected root of
+// the source's filesystem.
+func markerPresent(filesystem fs.FS, root string, marker string) bool {
+	info, err := fs.Stat(filesystem, path.Join(root, marker))
 
 	return err == nil && info.Mode().IsRegular()
 }

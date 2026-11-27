@@ -136,12 +136,13 @@ podman run --rm \
 
 ```
 cmd/                    binary + Cobra commands (no business logic)
-  main.go               root command, exit-code contract
+  main.go               root command, exit-code contract, namespace flag scoping
   module/lint           module lint command + reports
   module/deploy         module deploy command + reports
   module/generate       module generate command + result output
   module/mock           module mock command + flag validation
   module/validate       module validate command + reports
+  module/undeploy       module undeploy command + reports
 pkg/
   module/api            related images and shared platform status types
   module/api/v1alpha1   versioned APIs, Scheme, generated code only
@@ -149,12 +150,14 @@ pkg/
   module/generator      generate action (strict discovery, document, publish)
   module/renderer       shared render engine (helm/, kustomize/, source/)
   module/linter         lint action + checks/{types,deployments,crd}
-  module/deployer       deploy orchestration (adapt/, cluster/, images/)
+  module/deployer       deploy orchestration + deployment record (adapt/, cluster/, images/)
+  module/installation   live-installation lookup (definition, record, backing CRD)
   module/mock           framework mock controller and status handling
+  module/undeployer     staged teardown and deletion waits
   module/validator      live read-only validation checks and polling
   module/errors         module error taxonomy
   k8s/                  shared Kubernetes helpers (configmap, deployment, crd)
-  util/                 jq, option, retry
+  util/                 budget, jq, option, retry
 config/crd              embedded generated CRD manifests
 hack/scripts/           POSIX helpers for image builds (called from Make)
 tests/                  integration (tag: integration), e2e (tag: e2e)

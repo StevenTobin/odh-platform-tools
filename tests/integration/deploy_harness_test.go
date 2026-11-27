@@ -406,6 +406,10 @@ func newDeployHarness(t *testing.T) *deployHarness {
 	harness.connection = cluster.NewWithClient(
 		fake.NewClientBuilder().
 			WithScheme(scheme).
+			// The definition's deployment record is published through
+			// the status subresource; the fake client refuses status
+			// writes for kinds it does not treat that way.
+			WithStatusSubresource(&toolApi.PlatformModuleDefinition{}).
 			WithInterceptorFuncs(funcs).
 			Build(),
 	)

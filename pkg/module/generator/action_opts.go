@@ -20,7 +20,10 @@ limitations under the License.
 package generator
 
 import (
+	"time"
+
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 )
 
 // Options are the plain per-call inputs of one generate invocation.
@@ -28,9 +31,14 @@ import (
 // emptiness and option-occurrence rules are enforced at the command
 // boundary, so the service only rejects structurally missing inputs.
 type Options struct {
-	// SourceDir is the module source root to inspect. It is required
-	// and must contain exactly one backend marker.
+	// SourceDir selects a literal local directory instead of Source.
 	SourceDir string
+
+	// Source selects a local or remote locator instead of SourceDir.
+	Source string
+
+	// Resolver supplies acquisition for remote locators.
+	Resolver *source.Resolver
 
 	// Name overrides the inferred module name. Empty infers the
 	// lowercase CRD kind.
@@ -59,15 +67,22 @@ type Options struct {
 
 	// Values holds ordered Helm --set expressions. Helm sources only.
 	Values []string
+
+	// Timeout is the overall invocation budget around the whole
+	// generation pass. Zero — the omitted default existing zero-value
+	// callers use — leaves the caller's context untouched; a positive
+	// value becomes one overall deadline that an earlier caller
+	// deadline still shortens.
+	Timeout time.Duration
 }
 
 // validate reports whether the options are usable. A missing source
 // directory is an invalid-options failure classified by
 // moduleerrors.ErrInvalidGenerateOptions.
 func (o Options) validate() error {
-	if o.SourceDir == "" {
+	if (o.SourceDir == "") == (o.Source == "") {
 		return moduleerrors.New(moduleerrors.ErrInvalidGenerateOptions,
-			"invalid generate options: SourceDir is required")
+			"invalid generate options: one of SourceDir or Source is required")
 	}
 
 	return nil

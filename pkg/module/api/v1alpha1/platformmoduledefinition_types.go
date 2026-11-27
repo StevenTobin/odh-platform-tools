@@ -93,6 +93,13 @@ func (d PlatformModuleDefinition) IsControllerDeployment(gvk schema.GroupVersion
 // definition.
 type PlatformModuleDefinitionStatus struct {
 	api.Status `json:",inline"`
+
+	// Deployment records the resolved settings of the latest deploy
+	// attempt. It is absent on objects written before this field
+	// existed; only deploy mutates it.
+	//
+	// +optional
+	Deployment *DeploymentRecord `json:"deployment,omitzero"`
 }
 
 // PlatformModuleDefinitionList holds a list of module definitions.
@@ -173,7 +180,10 @@ type Manifests struct {
 
 // HelmManifests locates a chart and supplies literal values.
 type HelmManifests struct {
-	// Path is the chart root relative to the definition file; empty uses its directory.
+	// Path is the chart root relative to the definition file; empty uses
+	// its directory. When the definition is read from a remote source,
+	// relative paths stay within that source's tree, and a self-contained
+	// git, image, or fs locator selects a different source.
 	//
 	// +optional
 	Path string `json:"path,omitzero"`
@@ -189,7 +199,10 @@ type HelmManifests struct {
 // kustomization.yaml, relative to the module root.
 type KustomizeManifests struct {
 	// Path locates the kustomization relative to the definition file;
-	// empty uses its directory.
+	// empty uses its directory. When the definition is read from a
+	// remote source, relative paths stay within that source's tree, and
+	// a self-contained git, image, or fs locator selects a different
+	// source.
 	//
 	// +optional
 	Path string `json:"path,omitzero"`

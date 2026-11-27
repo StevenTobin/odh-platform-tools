@@ -12,8 +12,9 @@ every command below assumes it.
 
 ## What generation does
 
-1. Renders the source at `SOURCE_DIR` offline (no cluster access; the
-   inherited kubeconfig/context flags are accepted and ignored).
+1. Renders the source — the positional `SOURCE_DIR` or the `--source`
+   locator — without contacting a cluster (the inherited
+   kubeconfig/context flags are accepted and ignored).
 2. Infers the module identity and controller selection from the
    rendered objects (strict discovery, below).
 3. Validates the inferred definition with the same checks as
@@ -22,16 +23,18 @@ every command below assumes it.
 4. Writes the definition to stdout (default) or to a file created once
    with mode `0600`.
 
-"Offline" means cluster-free: the native Helm and Kustomize libraries
-may still load external bases or schemas referenced by local sources,
-print their own warnings, and make network requests. No network or
-diagnostic sandbox is promised.
+"Without contacting a cluster" means exactly that: remote sources open
+Git or registry connections during acquisition. The native Helm and
+Kustomize libraries may also load external bases or schemas referenced
+by local sources, print their own warnings, and make network requests.
+No network or diagnostic sandbox is promised.
 
 ## Inputs
 
 | Input | Required | Notes |
 |-------|----------|-------|
-| `SOURCE_DIR` | yes | Local Helm chart directory or Kustomize tree |
+| `SOURCE_DIR` | exactly one of this or `--source` | Local Helm chart directory or Kustomize tree; a literal path, never URL-parsed |
+| `--source` | exactly one of this or `SOURCE_DIR` | Module source: a local path or a git, image, or fs URI — see [Remote sources](#remote-sources) |
 | `--output` | no | `stdout` (default) or a file path; see [Output](#output) |
 | `--name` | no | Module name; defaults to the lowercase CRD kind |
 | `--instance-name` | no | Module instance name; defaults to the module name |
@@ -138,6 +141,56 @@ names, new values, a changed chart — generate again to a **new**
 output path. There is no merge, force, or sync mode, and stale output
 must never be reused.
 
+## Remote sources
+
+`--source` accepts local, Git, and Konflux image locators — see
+[Module sources](../module.md#module-sources-local-or-remote). The
+positional `SOURCE_DIR` stays local-only and literal: a local name
+that looks like a URI is selected with a `./` prefix, and names
+containing `%`, `#`, `?`, or colons survive verbatim.
+
+Image-first generation — no source checkout needed. The image's
+`git.url`/`git.commit` labels identify the exact commit to acquire, and
+the supplied image reference — tag or digest — is bound to the
+controller's main container unchanged:
+
+```sh
+go run github.com/lburgazzoli/odh-platform-tools/cmd@"$ODH_TOOLS_REF" module generate \
+  --source 'image://quay.io/org/controller:v1.2.3' \
+  --init-container setup \
+  --output "$OUT_DIR/module.yaml"
+```
+
+Direct Git source at an exact commit, chart nested in the tree:
+
+```sh
+go run github.com/lburgazzoli/odh-platform-tools/cmd@"$ODH_TOOLS_REF" module generate \
+  --source 'git://github.com/org/module.git?ref=816d5ccbd2a1f9d2f2a3b1c04e1a4ff3e0a9c72d#charts/module' \
+  --output "$OUT_DIR/module.yaml"
+```
+
+Remote-source specifics:
+
+- **Auxiliary inputs resolve inside the acquired tree.** Against
+  `…#charts/module`, a `--values-file values-prod.yaml` resolves to
+  `charts/module/values-prod.yaml` in that commit's tree. An explicit
+  `fs:` locator always resolves on the caller's disk instead.
+- **The saved document is portable.** Its manifest path is the canonical
+  commit-qualified Git locator, so lint and deploy work from any
+  directory and machine with anonymous repository access.
+- **The supplied image reference is preserved** — a tag stays a tag, a
+  digest stays a digest. The selected init container follows the image
+  binding only when its rendered image is omitted or shared with the
+  rendered main image; every distinct init image is kept.
+- **Retrieval is memory-only**: no working tree, no temporary files, no
+  ambient Git credentials. Vendored dependencies inside the repository
+  come along. Unopened unsupported entries — symbolic links, submodule
+  gitlinks — are skipped; a render that opens one fails on the missing
+  path.
+- **No fallback**: exactly the requested commit is fetched. Servers
+  without exact-commit fetch support, and repositories that require
+  authentication, fail acquisition (exit 1).
+
 ## Output
 
 - `--output stdout` (the default) writes the document to stdout and
@@ -218,9 +271,11 @@ which turns a nonzero child exit into wrapper exit 1 with
 
 | Category | Binary exit | Meaning |
 |----------|-------------|---------|
-| `invalid-options` | 2 | Bad flags: values options on Kustomize, destination inside a chart, unusable names |
+| `invalid-options` | 2 | Bad flags: values options on Kustomize, destination inside a chart, unusable names, invalid source locator |
 | `definition` | 2 | Source violates discovery rules, or a malformed values file / `.helmignore` |
 | `image-file` | 2 | Unreadable or invalid related-images file |
+| `source-metadata` | 2 | Image source lacks the `git.url`/`git.commit` provenance labels |
+| `acquisition` | 1 | Git or registry retrieval failed: unreachable repository, authentication required, server without exact-commit fetch support |
 | `render` | 1 | The bootstrap or final render failed |
 | `reserved` | 1 | The rendered set contains a reserved resource |
 | `validation` | 1 | The generated definition failed the lint checks |
@@ -245,6 +300,9 @@ content; rerun with `--debug` for the wrapped cause chain.
 | `install generated definition ...: file exists` | Output file already exists | Generate to a new unique path; never delete or overwrite by hand in CI |
 | `Helm values options require a Helm chart source` | Values options on Kustomize | Remove `--values`/`--values-file` |
 | `generated definition failed validation: ... RESOURCE_KIND_DISALLOWED ...` | Rendered set contains a kind outside the module allowlist | Remove or replace the disallowed object in the source |
+| `does not support fetching exact commits` | The Git server lacks exact-SHA fetch capability | Use a repository hosted where commit-qualified fetches work; no branch or tag fallback exists |
+| `requires authentication; only anonymous HTTPS Git repositories are supported` | Private repository | Use an anonymously readable repository, or a local checkout passed as a path |
+| Image source fails with missing `git.url`/`git.commit` labels | The image was not built with Konflux provenance labels | Build with the labels recorded, or use a Git source directly |
 
 To isolate a source problem, render the chart or tree with its native
 tool (`helm template` / `kubectl kustomize`) and check the rendered

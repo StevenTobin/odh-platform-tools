@@ -144,7 +144,7 @@ func execute(
 ) (string, error) {
 	t.Helper()
 
-	root := NewRootCommand(lintRun, deployRun, nil, generateRun, validateRun)
+	root := NewRootCommand(lintRun, deployRun, nil, generateRun, validateRun, nil)
 
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
@@ -289,7 +289,7 @@ func TestRootMockForwardsConnectionAndClassifiesActionFailures(t *testing.T) {
 				g.Expect(getter.ToRawKubeConfigLoader().RawConfig()).Error().NotTo(HaveOccurred())
 				return scenario.err
 			}
-			root := NewRootCommand(nil, nil, closeContext, nil, nil)
+			root := NewRootCommand(nil, nil, closeContext, nil, nil, nil)
 			var stderr bytes.Buffer
 			root.SetErr(&stderr)
 			root.SetArgs([]string{
@@ -317,7 +317,7 @@ func TestRootMockRejectsInvalidFlagsBeforeResolvingKubeconfig(t *testing.T) {
 		{"--kind", "SampleModule", "--platform-configmap", "platform-config"},
 		{"--api-version", "v1", "--kind", "SampleModule", "--platform-configmap", "platform-config"},
 	} {
-		root := NewRootCommand(nil, nil, nil, nil, nil)
+		root := NewRootCommand(nil, nil, nil, nil, nil, nil)
 		root.SetErr(new(bytes.Buffer))
 		root.SetArgs(append([]string{"--kubeconfig", missingKubeconfig, "module", "mock"}, args...))
 
@@ -376,12 +376,12 @@ func TestRootCommandRegistersStandardFlagsOnce(t *testing.T) {
 	lintRecorder := &recordingRun{}
 	runRecorder := &recordingModuleDeploy{}
 
-	root := NewRootCommand(lintRecorder.run, runRecorder.deploy, nil, nil, nil)
+	root := NewRootCommand(lintRecorder.run, runRecorder.deploy, nil, nil, nil, nil)
 
-	// The standard flags exist exactly once, on the root's persistent
-	// flag set.
+	// Standard connection/auth flags are persistent. Namespace is not
+	// one of them: only deploy and mock register the placement input.
 	for _, name := range []string{
-		"kubeconfig", "context", "cluster", "server", "namespace", "user",
+		"kubeconfig", "context", "cluster", "server", "user",
 		"token", "insecure-skip-tls-verify", "client-certificate",
 	} {
 		g.Expect(root.PersistentFlags().Lookup(name)).NotTo(BeNil(),
@@ -391,10 +391,25 @@ func TestRootCommandRegistersStandardFlagsOnce(t *testing.T) {
 	// The deploy command registers none of them itself.
 	runCommand, _, err := root.Find([]string{"module", "deploy"})
 	g.Expect(err).NotTo(HaveOccurred())
-	for _, name := range []string{"kubeconfig", "context", "cluster", "namespace", "server"} {
+	for _, name := range []string{"kubeconfig", "context", "cluster", "server"} {
 		g.Expect(runCommand.Flags().Lookup(name)).To(BeNil(),
 			"deploy-local flag %s", name)
 	}
+	g.Expect(runCommand.Flags().Lookup("namespace")).NotTo(BeNil())
+
+	mockCommand, _, err := root.Find([]string{"module", "mock"})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(mockCommand.Flags().Lookup("namespace")).NotTo(BeNil())
+
+	validateCommand, _, err := root.Find([]string{"module", "validate"})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(validateCommand.Flags().Lookup("namespace")).To(BeNil())
+	g.Expect(validateCommand.Flags().Lookup("n")).To(BeNil())
+
+	undeployCommand, _, err := root.Find([]string{"module", "undeploy"})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(undeployCommand.Flags().Lookup("namespace")).To(BeNil())
+	g.Expect(undeployCommand.Flags().Lookup("n")).To(BeNil())
 
 	// The lint command registers none of them either.
 	lintCommand, _, err := root.Find([]string{"module", "lint"})
@@ -511,6 +526,7 @@ func TestRootCommandGenerateNeverResolvesKubeconfig(t *testing.T) {
 	g.Expect(generateRecorder.calls).To(Equal(1))
 	g.Expect(generateRecorder.options).To(Equal([]generator.Options{{
 		SourceDir: "source-dir",
+		Timeout:   generatecli.DefaultTimeout,
 	}}))
 	g.Expect(lintRecorder.calls).To(Equal(0))
 	g.Expect(runRecorder.calls).To(Equal(0))
@@ -555,7 +571,7 @@ func TestDebugFlagPropagatesToSubcommands(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			g := NewWithT(t)
 
-			root := NewRootCommand(lintRecorder.run, runRecorder.deploy, nil, nil, nil)
+			root := NewRootCommand(lintRecorder.run, runRecorder.deploy, nil, nil, nil, nil)
 			root.SetOut(new(bytes.Buffer))
 			root.SetErr(new(bytes.Buffer))
 			root.SetArgs(scenario.args)
@@ -658,16 +674,16 @@ func TestRootCommandValidateForwardsGetterAndContext(t *testing.T) {
 	stdout, err := execute(ctx, t, lintRecorder.run, deployRecorder.deploy, nil,
 		validateRecorder.validate,
 		"module", "validate",
-		"--config", "definition.yaml",
+		"definition",
 		"--timeout", "20s")
 	g.Expect(err).NotTo(HaveOccurred())
 
-	g.Expect(stdout).To(ContainSubstring("module validate definition.yaml: pass"))
+	g.Expect(stdout).To(ContainSubstring("module validate definition: pass"))
 	g.Expect(validateRecorder.calls).To(Equal(1))
 	g.Expect(validateRecorder.contexts).To(HaveLen(1))
 	g.Expect(validateRecorder.contexts[0]).To(Equal(ctx))
 	g.Expect(validateRecorder.options).To(HaveLen(1))
-	g.Expect(validateRecorder.options[0].DefinitionFile).To(Equal("definition.yaml"))
+	g.Expect(validateRecorder.options[0].Name).To(Equal("definition"))
 	g.Expect(validateRecorder.options[0].Timeout).To(Equal(20 * time.Second))
 
 	g.Expect(lintRecorder.calls).To(Equal(0))
@@ -693,4 +709,55 @@ func TestRootCommandValidateHelpNeverResolvesKubeconfig(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stdout).To(ContainSubstring("platform contract"))
 	g.Expect(validateRecorder.calls).To(Equal(0))
+}
+
+// TestRootCommandLifecycleRejectsNamespace proves --namespace and -n
+// are rejected by the namespace-free lifecycle commands in every
+// position: before the group, before the subcommand, and after it.
+// The flag is absent from the shared registration, so cobra fails the
+// parse as an unknown flag with the usage exit code.
+func TestRootCommandLifecycleRejectsNamespace(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	validateRecorder := &recordingModuleValidate{}
+
+	for _, args := range [][]string{
+		{"--namespace", "ns", "module", "validate", "name"},
+		{"-n", "ns", "module", "validate", "name"},
+		{"module", "validate", "--namespace", "ns", "name"},
+		{"module", "validate", "-n", "ns", "name"},
+		{"--namespace", "ns", "module", "undeploy", "name"},
+		{"-n", "ns", "module", "undeploy", "name"},
+		{"module", "undeploy", "--namespace", "ns", "name"},
+		{"module", "undeploy", "-n", "ns", "name"},
+	} {
+		_, err := execute(t.Context(), t, nil, nil, nil, validateRecorder.validate, args...)
+		g.Expect(err).To(HaveOccurred(), "args %v", args)
+		g.Expect(ExitCode(err)).To(Equal(lint.ExitUsage), "args %v", args)
+	}
+
+	g.Expect(validateRecorder.calls).To(Equal(0))
+}
+
+// TestRootCommandValidateNameModeForwardsSelector proves a positional
+// definition name reaches the action as the name-only selector with
+// no input selection.
+func TestRootCommandValidateNameModeForwardsSelector(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	validateRecorder := &recordingModuleValidate{}
+
+	stdout, err := execute(t.Context(), t, nil, nil, nil, validateRecorder.validate,
+		"module", "validate", "odh-kueue", "--timeout", "20s")
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(stdout).To(ContainSubstring("module validate odh-kueue: pass"))
+	g.Expect(validateRecorder.calls).To(Equal(1))
+	g.Expect(validateRecorder.options).To(HaveLen(1))
+	g.Expect(validateRecorder.options[0].Name).To(Equal("odh-kueue"))
+	g.Expect(validateRecorder.options[0].Timeout).To(Equal(20 * time.Second))
 }

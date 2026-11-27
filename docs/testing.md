@@ -85,3 +85,11 @@ and runs the real validate CLI against both running modules — waiting
 through instance creation, all-pass reports over a quiescent module,
 and held failure states (unready condition, invalid platform version,
 scaled-zero controller) each recovered from within the same scenario.
+
+The lifecycle scenarios extend the same harness: deployment-record
+persistence across redeploys, name-mode validation with local inputs
+and related-image environment removed, and UID-preconditioned teardown
+in both formats. The suite also covers dry-run, CRD retention, and
+resuming after a held finalizer.
+Test-owned finalizers are always released by registered cleanup, so a
+failed test never leaks a terminating cluster.

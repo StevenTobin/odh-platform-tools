@@ -18,14 +18,10 @@ the command below assumes it.
 ## Usage
 
 ```sh
-go run github.com/lburgazzoli/odh-platform-tools/cmd@"$ODH_TOOLS_REF" module lint \
-  --config <definition.yaml> [--output text|json]
+odh module lint --config <definition.yaml> [--timeout 5m] [--output text|json]
 ```
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--config` | — | Module definition file (required) |
-| `--output` | `text` | Report format: `text` or `json` |
+Pass a local definition file. It can point to local manifests or a pinned Git tree.
 
 ## Report and exit codes
 
@@ -103,12 +99,14 @@ go run github.com/lburgazzoli/odh-platform-tools/cmd@"$ODH_TOOLS_REF" module lin
 # machine-readable report for CI
 go run github.com/lburgazzoli/odh-platform-tools/cmd@"$ODH_TOOLS_REF" module lint \
   --config "$OUT_DIR/module.yaml" --output json
+
 ```
 
 Lint resolves the definition's manifest paths relative to the
-definition file's own directory, so it works from any working
-directory. A failed lint must fail the CI job; never pipe the report
-through a filter that swallows the exit code.
+definition file's own directory — or re-acquires the commit-qualified
+Git locator a remote-generated document records — so it works from any
+working directory. A failed lint must fail the CI job; never pipe the
+report through a filter that swallows the exit code.
 
 ## Common failures and recovery
 

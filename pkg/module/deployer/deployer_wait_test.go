@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
+	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 )
 
@@ -262,64 +263,15 @@ func newWaitDeployer(
 func deployed(t *testing.T, target *Deployer) {
 	t.Helper()
 
-	if err := target.Load(t.Context()); err != nil {
+	if err := target.load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := target.Render(t.Context()); err != nil {
+	if err := target.render(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := target.Deploy(t.Context()); err != nil {
+	if err := target.deploy(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// TestWaitRequiresSuccessfulDeploy proves Wait rejects a Deployer that
-// has not successfully deployed — before any stage, after local
-// stages only, and after a failed stage — with the sequence sentinel
-// and no observation.
-func TestWaitRequiresSuccessfulDeploy(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	freshFixture := newPrepareCluster(t)
-	fresh := newWaitDeployer(t, waitOptions(), freshFixture,
-		literalControllerDefinitionYAML, composeTemplateYAML)
-	g.Expect(errors.Is(fresh.Wait(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-
-	local := newWaitDeployer(t, waitOptions(), newPrepareCluster(t),
-		literalControllerDefinitionYAML, composeTemplateYAML)
-	g.Expect(local.Load(t.Context())).To(Succeed())
-	g.Expect(local.Render(t.Context())).To(Succeed())
-	g.Expect(errors.Is(local.Wait(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-
-	failedFixture := newPrepareCluster(t)
-	failed := newWaitDeployer(t, waitOptions(), failedFixture,
-		literalControllerDefinitionYAML, brokenTemplateYAML)
-	g.Expect(failed.Load(t.Context())).To(Succeed())
-	g.Expect(failed.Render(t.Context())).To(HaveOccurred())
-	g.Expect(errors.Is(failed.Wait(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-
-	g.Expect(freshFixture.gets).To(BeEmpty())
-}
-
-// TestWaitRunsOnce proves a successful wait accepts no second wait.
-func TestWaitRunsOnce(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	fixture := newPrepareCluster(t)
-	fixture.frames[waitTargetIdentity("run-namespace", "synthetic-controller")] = []waitFrame{
-		{live: waitLive(t, waitDeployment(nil))},
-	}
-
-	target := newWaitDeployer(t, waitOptions(), fixture,
-		literalControllerDefinitionYAML, composeTemplateYAML)
-	deployed(t, target)
-
-	g.Expect(target.Wait(t.Context())).To(Succeed())
-	g.Expect(errors.Is(target.Wait(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
 }
 
 // TestApplyDefaultMakesNoWaitGet proves the default invocation performs no
@@ -416,7 +368,7 @@ func TestWaitTargetSelectionAndDedup(t *testing.T) {
 		literalControllerDefinitionYAML, waitMultiTargetTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(Succeed())
+	g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 
 	g.Expect(target.waitTargets).To(Equal([]types.NamespacedName{
 		{Namespace: "ns-a", Name: "synthetic-controller"},
@@ -454,7 +406,7 @@ func TestWaitConfiguredNameFallback(t *testing.T) {
 		waitFallbackDefinitionYAML, waitFallbackNameTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(Succeed())
+	g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 	g.Expect(target.waitTargets).To(Equal([]types.NamespacedName{
 		{Namespace: "run-namespace", Name: "synthetic"},
 	}))
@@ -510,7 +462,7 @@ func TestWaitInitialNotFoundMayWait(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(Succeed())
+	g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 	g.Expect(fixture.gets).To(HaveLen(2))
 }
 
@@ -537,7 +489,7 @@ func TestWaitTerminatingTargetStaysPending(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(Succeed())
+	g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 	g.Expect(target.waitCompleted).To(BeTrue())
 	g.Expect(fixture.gets).To(HaveLen(2))
 }
@@ -566,7 +518,7 @@ func TestWaitFollowsReplacedDeployment(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(Succeed())
+	g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 	g.Expect(fixture.gets).To(HaveLen(2))
 }
 
@@ -592,7 +544,7 @@ func TestWaitDisappearanceStaysPending(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(Succeed())
+	g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 	g.Expect(fixture.gets).To(HaveLen(3))
 }
 
@@ -618,7 +570,7 @@ func TestWaitProgressDeadlineFails(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(HaveOccurred())
+	g.Expect(target.waitForRollout(t.Context())).To(HaveOccurred())
 	g.Expect(target.waitCompleted).To(BeFalse())
 }
 
@@ -719,7 +671,7 @@ func TestWaitPollsUntilRolledOut(t *testing.T) {
 				literalControllerDefinitionYAML, composeTemplateYAML)
 			deployed(t, target)
 
-			g.Expect(target.Wait(t.Context())).To(Succeed())
+			g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 			g.Expect(fixture.gets).To(HaveLen(testCase.gets))
 		})
 	}
@@ -867,7 +819,7 @@ func TestWaitAPIErrorFails(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	err := target.Wait(t.Context())
+	err := target.waitForRollout(t.Context())
 	g.Expect(err).To(HaveOccurred())
 	// The API error's server-side identity is preserved through the
 	// wait's wrapping.
@@ -886,6 +838,13 @@ func TestWaitAPIErrorFails(t *testing.T) {
 	g.Expect(target.owner).NotTo(BeNil())
 	g.Expect(target.owner.Name).To(Equal("synthetic"))
 	g.Expect(string(target.owner.UID)).To(Equal(prepareServerUID(prepareDefinitionIdentity)))
+
+	// The rollout wait never touches the deployment record: the
+	// Applied publication of the successful deploy is the last one.
+	record := flowStoredRecord(t, fixture)
+	g.Expect(record).NotTo(BeNil())
+	g.Expect(record.Phase).To(Equal(toolApi.DeploymentPhaseApplied))
+	g.Expect(fixture.statusWrites).To(HaveLen(1))
 }
 
 // TestWaitErrorIsSafeText proves the wait failure never echoes
@@ -908,7 +867,7 @@ func TestWaitErrorIsSafeText(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	err := target.Wait(t.Context())
+	err := target.waitForRollout(t.Context())
 	g.Expect(err).To(HaveOccurred())
 
 	g.Expect(err.Error()).NotTo(ContainSubstring(marker))
@@ -939,7 +898,7 @@ func TestWaitToleratesTransientObservationError(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	g.Expect(target.Wait(t.Context())).To(Succeed())
+	g.Expect(target.waitForRollout(t.Context())).To(Succeed())
 	g.Expect(target.waitCompleted).To(BeTrue())
 	g.Expect(len(fixture.gets)).To(BeNumerically(">=", 2))
 }
@@ -964,7 +923,7 @@ func TestWaitSupersededProblemNotReported(t *testing.T) {
 		literalControllerDefinitionYAML, composeTemplateYAML)
 	deployed(t, target)
 
-	err := target.Wait(t.Context())
+	err := target.waitForRollout(t.Context())
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, moduleerrors.ErrRolloutWait)).To(BeTrue())
 	g.Expect(err.Error()).To(ContainSubstring("budget expired"))

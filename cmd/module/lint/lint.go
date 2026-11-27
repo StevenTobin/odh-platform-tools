@@ -5,15 +5,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/linter"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/linter/checks"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/loader"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/renderer"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source/git"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/util/exit"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // Process exit statuses.
@@ -23,15 +28,25 @@ const (
 	ExitUsage   = 2
 )
 
-// Run is the command's lint action.
+// DefaultTimeout is the overall lint budget unless overridden.
+const DefaultTimeout = 5 * time.Minute
+
+// Run is the command's local lint action.
 type Run func(ctx context.Context, options linter.Options) (linter.Result, error)
 
 // Action composes local loading, rendering, and the default manifest
-// checks, and runs one lint pass.
+// checks, and runs one lint pass. The render boundary carries the
+// invocation's acquisition resolver, so a definition authoring a
+// self-contained manifest locator — a portable remote-generated
+// document, for example — acquires its tree instead of failing on a
+// literal local path.
 func Action(ctx context.Context, options linter.Options) (linter.Result, error) {
+	resolver := source.NewResolver(source.WithGitTree(git.TreeFunc()))
 	action := linter.NewAction(
 		linter.DefinitionLoad(loader.LoadFromPath),
-		linter.ManifestRender(renderer.Render),
+		func(ctx context.Context, definition toolApi.PlatformModuleDefinition, file string, opts ...renderer.RenderOption) ([]unstructured.Unstructured, error) {
+			return renderer.Render(ctx, definition, file, append(opts, renderer.WithSourceResolver(resolver))...)
+		},
 		checks.Default(),
 	)
 
@@ -47,11 +62,15 @@ func Action(ctx context.Context, options linter.Options) (linter.Result, error) 
 const (
 	FailureCancelled      = "cancelled"
 	FailureInvalidOptions = "invalid-options"
+	FailureSourceInput    = "source-input"
+	FailureAcquisition    = "acquisition"
 	FailureDefinition     = "definition"
 	FailureRender         = "render"
 )
 
 // classify handles execution errors; findings use Result.HasErrors.
+// Cancellation and deadline identity takes precedence over the input,
+// source, and backend categories.
 func classify(err error) (string, int) {
 	switch {
 	case err == nil:
@@ -60,6 +79,10 @@ func classify(err error) (string, int) {
 		return FailureCancelled, ExitFailure
 	case errors.Is(err, moduleerrors.ErrInvalidLintOptions):
 		return FailureInvalidOptions, ExitUsage
+	case errors.Is(err, moduleerrors.ErrInvalidSourceInput):
+		return FailureSourceInput, ExitUsage
+	case errors.Is(err, moduleerrors.ErrSourceAcquisition):
+		return FailureAcquisition, ExitFailure
 	case errors.Is(err, moduleerrors.ErrInvalidDefinition):
 		return FailureDefinition, ExitUsage
 	default:
@@ -70,21 +93,22 @@ func classify(err error) (string, int) {
 // lintOptions holds the parsed `module lint` flag values of one
 // execution.
 type lintOptions struct {
-	config string
-	format outputFormat
+	config  string
+	format  outputFormat
+	timeout time.Duration
 }
 
-// NewLintCommand binds flags to the supplied action and formats its result.
+// NewLintCommand binds flags to the supplied actions and formats their result.
 func NewLintCommand(run Run) *cobra.Command {
-	options := lintOptions{format: FormatText}
+	options := lintOptions{
+		format:  FormatText,
+		timeout: DefaultTimeout,
+	}
 
 	command := &cobra.Command{
-		Use:   "lint",
-		Short: "Lint one module definition and its rendered manifests",
-		Long: "Loads one PlatformModuleDefinition, renders its selected " +
-			"manifest backend offline, and validates the rendered " +
-			"objects. Exits 0 on success, 1 on findings, cancellation, " +
-			"or execution failure, and 2 on usage or definition errors.",
+		Use:           "lint",
+		Short:         "Lint one module definition and its rendered manifests",
+		Long:          "Render and lint the module described by a local definition file.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -93,13 +117,15 @@ func NewLintCommand(run Run) *cobra.Command {
 		},
 	}
 
-	command.Flags().StringVar(&options.config, "config", "",
-		"module definition file (required)")
-	command.Flags().Var(&options.format, "output",
+	flags := command.Flags()
+	flags.StringVar(&options.config, "config", "",
+		"local module definition file (required)")
+	flags.Var(&options.format, "output",
 		"report format: text or json (default text)")
+	flags.DurationVar(&options.timeout, "timeout", DefaultTimeout,
+		"overall invocation budget, including acquisition, and rendering; positive, and shortened by any earlier caller deadline")
 
 	if err := command.MarkFlagRequired("config"); err != nil {
-		// Registration-time failure only: the flag was just added.
 		panic(err)
 	}
 
@@ -107,7 +133,21 @@ func NewLintCommand(run Run) *cobra.Command {
 }
 
 func (o lintOptions) execute(command *cobra.Command, run Run) error {
-	result, err := run(command.Context(), linter.Options{DefinitionFile: o.config})
+	if o.timeout <= 0 {
+		return moduleerrors.New(
+			moduleerrors.ErrInvalidLintOptions,
+			fmt.Sprintf("invalid lint options: --timeout must be positive, got %s", o.timeout),
+		)
+	}
+
+	identity := source.SafeDisplay(o.config)
+	var result linter.Result
+	var err error
+	if source.IsURI(o.config) {
+		err = moduleerrors.New(moduleerrors.ErrInvalidLintOptions, "--config requires a local definition file")
+	} else {
+		result, err = run(command.Context(), linter.Options{DefinitionFile: o.config, Timeout: o.timeout})
+	}
 
 	category, code := classify(err)
 
@@ -116,7 +156,7 @@ func (o lintOptions) execute(command *cobra.Command, run Run) error {
 		failure = &Failure{Category: category, Message: err.Error()}
 	}
 
-	report := newReport(o.config, result, failure)
+	report := newReport(identity, result, failure)
 
 	// Preserve the action error if writing its report also fails.
 	if writeErr := writeReport(command.OutOrStdout(), o.format.String(), report); writeErr != nil {
@@ -130,7 +170,7 @@ func (o lintOptions) execute(command *cobra.Command, run Run) error {
 	// report content only.
 	if failure != nil {
 		if _, writeErr := fmt.Fprintf(command.ErrOrStderr(), "module lint %s: %s: %s\n",
-			o.config, category, err); writeErr != nil {
+			identity, category, err); writeErr != nil {
 			return &exit.Error{
 				Code: ExitFailure,
 				Err:  errors.Join(err, fmt.Errorf("write failure summary: %w", writeErr)),

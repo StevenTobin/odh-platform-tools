@@ -44,32 +44,3 @@ func (v *nonEmptyValue) Set(value string) error {
 
 // Type names the value shape for help output.
 func (v *nonEmptyValue) Type() string { return "string" }
-
-// singleValue is a string flag value that rejects a second occurrence
-// and an empty value.
-type singleValue struct {
-	value string
-	set   bool
-}
-
-// String returns the current value.
-func (v *singleValue) String() string { return v.value }
-
-// Set stores the first nonempty occurrence and rejects the rest.
-func (v *singleValue) Set(value string) error {
-	if v.set {
-		return errors.New("may only be given once")
-	}
-
-	if value == "" {
-		return errors.New("must not be empty")
-	}
-
-	v.value = value
-	v.set = true
-
-	return nil
-}
-
-// Type names the value shape for help output.
-func (v *singleValue) Type() string { return "string" }

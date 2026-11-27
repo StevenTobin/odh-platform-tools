@@ -216,9 +216,17 @@ type controllerSelection struct {
 // final rendered Deployment. The main container prefers a unique
 // manager, otherwise the only regular container; an explicit init
 // selection is mandatory whenever init containers exist.
+//
+// A primary image — the supplied reference an image-derived source
+// was reached through — binds the selected main container. A selected
+// init container follows the binding whenever its rendered image is
+// omitted or shared with the rendered main image; every distinct init
+// image is preserved. Sources without a primary image keep the legacy
+// empty-image rejection for both selections.
 func discoverController(
 	deployment *appsv1.Deployment,
 	initSelection string,
+	primaryImage string,
 ) (controllerSelection, error) {
 	selection := controllerSelection{deploymentName: deployment.Name}
 
@@ -230,10 +238,16 @@ func discoverController(
 	}
 
 	selection.containerName = main.Name
-	selection.containerImage = main.Image
 
-	if main.Image == "" {
+	renderedMain := main.Image
+	if renderedMain == "" && primaryImage == "" {
 		return selection, imageFailure(deployment, "container", main.Name)
+	}
+
+	if primaryImage != "" {
+		selection.containerImage = primaryImage
+	} else {
+		selection.containerImage = renderedMain
 	}
 
 	inits := podSpec.InitContainers
@@ -261,10 +275,21 @@ func discoverController(
 	}
 
 	selection.initName = init.Name
-	selection.initImage = init.Image
 
-	if init.Image == "" {
-		return selection, imageFailure(deployment, "init container", init.Name)
+	switch init.Image {
+	case "":
+		if primaryImage == "" {
+			return selection, imageFailure(deployment, "init container", init.Name)
+		}
+
+		// An omitted init image follows the main container's binding.
+		selection.initImage = selection.containerImage
+	case renderedMain:
+		// The selected init shares the rendered main image: it follows
+		// the main container's binding.
+		selection.initImage = selection.containerImage
+	default:
+		selection.initImage = init.Image
 	}
 
 	return selection, nil

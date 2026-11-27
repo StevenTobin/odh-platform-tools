@@ -52,7 +52,6 @@ var allCategories = []error{
 	ErrInvalidDefinition,
 	ErrInvalidLintOptions,
 	ErrInvalidDeployOptions,
-	ErrStageSequence,
 	ErrWaitTargetMissing,
 	ErrReservedResource,
 	ErrImageSource,
@@ -63,6 +62,9 @@ var allCategories = []error{
 	ErrDeployPrepare,
 	ErrDeployApply,
 	ErrRolloutWait,
+	ErrInvalidSourceInput,
+	ErrSourceMetadataMissing,
+	ErrSourceAcquisition,
 }
 
 // secretMarker is a typed cause whose text must never reach a public
@@ -106,11 +108,11 @@ func TestModuleErrorRejectsEqualTextSentinels(t *testing.T) {
 
 	g := NewWithT(t)
 
-	err := New(ErrStageSequence, "Apply requires a fresh deployer")
-	impostor := errors.New(ErrStageSequence.Error())
+	err := New(ErrInvalidDeployOptions, "Apply requires a fresh deployer")
+	impostor := errors.New(ErrInvalidDeployOptions.Error())
 
 	g.Expect(errors.Is(err, impostor)).To(BeFalse())
-	g.Expect(errors.Is(impostor, ErrStageSequence)).To(BeFalse())
+	g.Expect(errors.Is(impostor, ErrInvalidDeployOptions)).To(BeFalse())
 }
 
 // TestSeparateModuleErrorsAreNotEquivalent proves two independently
@@ -163,11 +165,11 @@ func TestModuleErrorWithoutCauseIsStillError(t *testing.T) {
 
 	g := NewWithT(t)
 
-	err := New(ErrStageSequence, "Apply requires a fresh deployer")
+	err := New(ErrInvalidDeployOptions, "Apply requires a fresh deployer")
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Unwrap(err)).To(BeNil())
-	g.Expect(errors.Is(err, ErrStageSequence)).To(BeTrue())
+	g.Expect(errors.Is(err, ErrInvalidDeployOptions)).To(BeTrue())
 }
 
 // TestModuleErrorOptions proves the option machinery: options target

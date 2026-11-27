@@ -30,7 +30,7 @@ import (
 
 	enginetypes "github.com/k8s-manifest-kit/engine/pkg/types"
 	mkkustomize "github.com/k8s-manifest-kit/renderer-kustomize/pkg"
-	mkfs "github.com/k8s-manifest-kit/renderer-kustomize/pkg/util/fs"
+	mkfs "github.com/k8s-manifest-kit/renderer-kustomize/pkg/fs"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 

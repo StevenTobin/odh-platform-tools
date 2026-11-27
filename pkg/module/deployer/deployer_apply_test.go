@@ -162,7 +162,7 @@ func TestApplyAcceptsBoundaryFieldManagers(t *testing.T) {
 
 			target := newTestDeployer(t, options, fixture, root)
 
-			g.Expect(target.Load(t.Context())).To(Succeed())
+			g.Expect(target.load(t.Context())).To(Succeed())
 			g.Expect(target.options.FieldManager).To(Equal(testCase.manager))
 		})
 	}
@@ -191,32 +191,6 @@ func TestApplyHonorsCallerCancellation(t *testing.T) {
 	g.Expect(result).To(Equal(Result{}))
 	g.Expect(fixture.applies).To(BeEmpty())
 	g.Expect(fixture.gets).To(BeEmpty())
-}
-
-// TestApplyRequiresFreshDeployer proves Apply rejects a Deployer whose
-// stages were already driven, directly or by a previous Apply.
-func TestApplyRequiresFreshDeployer(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	fixture := newPrepareCluster(t)
-	root := composeRoot(t, literalControllerDefinitionYAML, composeTemplateYAML)
-
-	driven := newTestDeployer(t, testOptions(), fixture, root)
-	g.Expect(driven.Load(t.Context())).To(Succeed())
-
-	result, err := driven.Apply(t.Context())
-	g.Expect(errors.Is(err, moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(result).To(Equal(Result{}))
-	g.Expect(fixture.applies).To(BeEmpty())
-
-	fresh := newTestDeployer(t, testOptions(), newPrepareCluster(t), root)
-	_, err = fresh.Apply(t.Context())
-	g.Expect(err).NotTo(HaveOccurred())
-
-	_, err = fresh.Apply(t.Context())
-	g.Expect(errors.Is(err, moduleerrors.ErrStageSequence)).To(BeTrue())
 }
 
 // TestApplyLoadFailureReports proves a real Load failure — a
@@ -283,13 +257,13 @@ func TestApplyCancellationAtDeployEntry(t *testing.T) {
 
 	target := newTestDeployer(t, testOptions(), fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
-	g.Expect(target.Render(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
+	g.Expect(target.render(t.Context())).To(Succeed())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := target.Deploy(ctx)
+	err := target.deploy(ctx)
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, context.Canceled)).To(BeTrue())
 

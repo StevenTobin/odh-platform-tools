@@ -2,6 +2,7 @@
 package linter
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -71,6 +72,31 @@ func (d Diagnostic) String() string {
 type Result struct {
 	// Diagnostics are ordered by check ID, identity, field, and message.
 	Diagnostics []Diagnostic
+}
+
+// SortDiagnostics returns the findings in the ordering every lint
+// report uses: check ID, object identity, field, and message. It
+// never mutates the input, so prepared-input consumers can sort
+// findings they received as data.
+func SortDiagnostics(diagnostics []Diagnostic) []Diagnostic {
+	ordered := slices.Clone(diagnostics)
+
+	slices.SortStableFunc(ordered, compareDiagnostics)
+
+	return ordered
+}
+
+// compareDiagnostics orders two findings by check ID, object
+// identity, field, and message.
+func compareDiagnostics(x Diagnostic, y Diagnostic) int {
+	return cmp.Or(
+		cmp.Compare(x.ID, y.ID),
+		cmp.Compare(x.GVK.String(), y.GVK.String()),
+		cmp.Compare(x.Namespace, y.Namespace),
+		cmp.Compare(x.Name, y.Name),
+		cmp.Compare(x.Field, y.Field),
+		cmp.Compare(x.Message, y.Message),
+	)
 }
 
 // HasErrors reports whether any diagnostic has error severity.

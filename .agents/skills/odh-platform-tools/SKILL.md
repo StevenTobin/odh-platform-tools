@@ -8,15 +8,19 @@ description: Run a Helm chart or Kustomize tree as an OpenDataHub platform modul
 ## Mental model
 
 A module is described by one `PlatformModuleDefinition` — a YAML file plus a
-local manifest source (Helm chart or Kustomize tree). The five `module`
-commands are separate steps, not one orchestrated pipeline:
+manifest source (Helm chart or Kustomize tree): a local directory, a Git
+repository at an exact commit, or a registry image whose build labels record
+its Git provenance. The five `module` commands are separate steps, not one
+orchestrated pipeline:
 
-- `generate` infers a definition from the local source, offline. The output
-  file is created once and never overwritten — every run needs a fresh path.
-- `lint` renders the definition's source offline and checks the package. No
-  cluster access.
+- `generate` infers a definition from the source — local or remote — without
+  contacting a cluster. The output file is created once and never
+  overwritten — every run needs a fresh path.
+- `lint` renders the definition's source and checks the package. No cluster
+  access; remote sources open Git or registry connections only.
 - `deploy` installs the controller package (CRD, definition, resources) on a
-  cluster. It never creates the module instance.
+  cluster. It never creates the module instance. Source mode prepares —
+  acquires, infers, renders — before contacting the cluster.
 - The module instance — the module custom resource — is applied separately,
   after deploy.
 - `validate` checks the running module against the platform contract,

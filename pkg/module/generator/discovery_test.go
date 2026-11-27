@@ -292,7 +292,7 @@ func TestDiscoverControllerCoversMainSelection(t *testing.T) {
 			deployment := typedDeployment(t, controllerDeployment(t,
 				"foo-controller", tc.containers, nil))
 
-			selection, err := discoverController(deployment, "")
+			selection, err := discoverController(deployment, "", "")
 
 			if tc.expectErr {
 				g.Expect(err).To(HaveOccurred())
@@ -393,7 +393,7 @@ func TestDiscoverControllerCoversInitSelection(t *testing.T) {
 			deployment := typedDeployment(t, controllerDeployment(t,
 				"foo-controller", tc.containers, tc.inits))
 
-			selection, err := discoverController(deployment, tc.selection)
+			selection, err := discoverController(deployment, tc.selection, "")
 
 			if tc.expectErr {
 				g.Expect(err).To(HaveOccurred())

@@ -1,6 +1,8 @@
 package linter
 
 import (
+	"time"
+
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 )
 
@@ -12,6 +14,13 @@ type Options struct {
 	// required and must name an explicit file; there is no default
 	// discovery or fallback.
 	DefinitionFile string
+
+	// Timeout is the overall invocation budget around the whole lint
+	// pass. Zero — the omitted default existing zero-value callers
+	// use — leaves the caller's context untouched; a positive value
+	// becomes one overall deadline that an earlier caller deadline
+	// still shortens.
+	Timeout time.Duration
 }
 
 // validate reports whether the options are usable: a missing

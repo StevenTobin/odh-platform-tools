@@ -41,12 +41,6 @@ var ErrInvalidDeployOptions = stderrors.New(
 	"invalid deploy options",
 )
 
-// ErrStageSequence identifies an invalid stage call on a deploy:
-// out-of-order, repeated, or issued after a failed stage.
-var ErrStageSequence = stderrors.New(
-	"invalid deployer stage sequence",
-)
-
 // ErrWaitTargetMissing identifies a requested wait whose rendered
 // payload contains no controller Deployment matching the configured
 // target.

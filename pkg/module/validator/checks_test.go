@@ -56,12 +56,6 @@ func testSelectors() Selectors {
 		ModuleName:     "mock",
 		DeploymentName: "mock-controller",
 		ConfigMapName:  "odh-mock-config",
-		Controller: ControllerExpectations{
-			ContainerName:     v1alpha1.DefaultMainContainerName,
-			ContainerImage:    testControllerImage,
-			InitContainerName: testInitContainerName,
-			RelatedImages:     []string{testRelatedImageName},
-		},
 	}
 }
 
@@ -179,15 +173,8 @@ func healthyConfigMap() *unstructured.Unstructured {
 		})
 }
 
-func healthySnapshot() Snapshot {
-	return Snapshot{
-		Selectors:  testSelectors(),
-		Namespace:  testNamespace,
-		Discovery:  testDiscovery(false, true),
-		Module:     ObjectObservation{Object: healthyModuleCR()},
-		Deployment: ObjectObservation{Object: healthyDeployment()},
-		ConfigMap:  ObjectObservation{Object: healthyConfigMap()},
-	}
+func healthySnapshot() RecordedSnapshot {
+	return healthyRecordedSnapshot()
 }
 
 // check returns the named check, or a placeholder whose status fails
@@ -217,7 +204,7 @@ func TestEvaluateHealthyCycle(t *testing.T) {
 
 	g := NewWithT(t)
 
-	result := Evaluate(healthySnapshot())
+	result := EvaluateRecorded(healthySnapshot())
 
 	g.Expect(result.Namespace).To(Equal(testNamespace))
 	g.Expect(result.Passed()).To(BeTrue())
@@ -314,13 +301,13 @@ func TestEvaluateModuleAPI(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		sn     func(snapshot *Snapshot)
+		sn     func(snapshot *RecordedSnapshot)
 		api    string
 		exists string
 	}{
 		{
 			name: "discovery error",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Discovery = APIDiscovery{Err: errors.New(testReadFailure)}
 			},
 			api:    StatusError,
@@ -328,7 +315,7 @@ func TestEvaluateModuleAPI(t *testing.T) {
 		},
 		{
 			name: "group not found",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Discovery = APIDiscovery{NotFound: true}
 			},
 			api:    StatusFail,
@@ -336,7 +323,7 @@ func TestEvaluateModuleAPI(t *testing.T) {
 		},
 		{
 			name: "kind not served",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Discovery = APIDiscovery{
 					Resources: []metav1.APIResource{{
 						Name: "others", Kind: "Other", Namespaced: false,
@@ -348,7 +335,7 @@ func TestEvaluateModuleAPI(t *testing.T) {
 		},
 		{
 			name: "namespaced mapping",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Discovery = testDiscovery(true, true)
 			},
 			api:    StatusFail,
@@ -356,7 +343,7 @@ func TestEvaluateModuleAPI(t *testing.T) {
 		},
 		{
 			name: "missing status endpoint still fetches the CR",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Discovery = testDiscovery(false, false)
 			},
 			api:    StatusFail,
@@ -375,7 +362,7 @@ func TestEvaluateModuleAPI(t *testing.T) {
 			snapshot := healthySnapshot()
 			test.sn(&snapshot)
 
-			result := Evaluate(snapshot)
+			result := EvaluateRecorded(snapshot)
 
 			g.Expect(result.Checks).To(HaveLen(10))
 			g.Expect(check(result, CheckModuleAPI).Status).To(Equal(test.api))
@@ -411,14 +398,14 @@ func TestEvaluateModuleExists(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		sn       func(snapshot *Snapshot)
+		sn       func(snapshot *RecordedSnapshot)
 		exists   string
 		contract string
 		ready    string
 	}{
 		{
 			name: "missing instance",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module = ObjectObservation{NotFound: true}
 			},
 			exists:   StatusFail,
@@ -427,7 +414,7 @@ func TestEvaluateModuleExists(t *testing.T) {
 		},
 		{
 			name: "read error",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module = ObjectObservation{Err: errors.New(testReadFailure)}
 			},
 			exists:   StatusError,
@@ -436,7 +423,7 @@ func TestEvaluateModuleExists(t *testing.T) {
 		},
 		{
 			name: "terminating instance still diagnoses status",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module.Object = healthyModuleCR()
 				snapshot.Module.Object.Object["metadata"].(map[string]any)["deletionTimestamp"] =
 					"2026-01-02T03:04:05Z"
@@ -458,7 +445,7 @@ func TestEvaluateModuleExists(t *testing.T) {
 			snapshot := healthySnapshot()
 			test.sn(&snapshot)
 
-			result := Evaluate(snapshot)
+			result := EvaluateRecorded(snapshot)
 
 			g.Expect(check(result, CheckModuleExists).Status).To(Equal(test.exists))
 			g.Expect(check(result, CheckModuleContract).Status).To(Equal(test.contract))
@@ -679,7 +666,7 @@ func TestEvaluateModuleContract(t *testing.T) {
 				snapshot.Module.Object.Object["status"] = test.status
 			}
 
-			result := Evaluate(snapshot)
+			result := EvaluateRecorded(snapshot)
 
 			contract := check(result, CheckModuleContract)
 			g.Expect(contract.Status).To(Equal(test.contract))
@@ -840,7 +827,7 @@ func TestEvaluateModuleReady(t *testing.T) {
 			snapshot := healthySnapshot()
 			snapshot.Module.Object.Object["status"] = test.status
 
-			result := Evaluate(snapshot)
+			result := EvaluateRecorded(snapshot)
 
 			ready := check(result, CheckModuleReady)
 			g.Expect(ready.Status).To(Equal(test.ready))
@@ -883,7 +870,7 @@ func TestEvaluateModuleReadyJSONNumbers(t *testing.T) {
 		},
 	}
 
-	result := Evaluate(snapshot)
+	result := EvaluateRecorded(snapshot)
 
 	g.Expect(check(result, CheckModuleContract).Status).To(Equal(StatusPass))
 	g.Expect(check(result, CheckModuleReady).Status).To(Equal(StatusPass))
@@ -1160,12 +1147,12 @@ func TestEvaluateDeployment(t *testing.T) {
 
 			snapshot := healthySnapshot()
 			if test.object == nil {
-				snapshot.Deployment = ObjectObservation{NotFound: true}
+				snapshot.Controllers[0].Observation = ObjectObservation{NotFound: true}
 			} else {
-				snapshot.Deployment = ObjectObservation{Object: test.object}
+				snapshot.Controllers[0].Observation = ObjectObservation{Object: test.object}
 			}
 
-			result := Evaluate(snapshot)
+			result := EvaluateRecorded(snapshot)
 
 			deploymentCheck := check(result, CheckDeployment)
 			g.Expect(deploymentCheck.Status).To(Equal(test.status))
@@ -1187,339 +1174,13 @@ func TestEvaluateDeploymentReadError(t *testing.T) {
 	g := NewWithT(t)
 
 	snapshot := healthySnapshot()
-	snapshot.Deployment = ObjectObservation{Err: errors.New(testReadFailure)}
+	snapshot.Controllers[0].Observation = ObjectObservation{Err: errors.New(testReadFailure)}
 
-	result := Evaluate(snapshot)
+	result := EvaluateRecorded(snapshot)
 
 	g.Expect(check(result, CheckDeployment).Status).To(Equal(StatusError))
 	g.Expect(check(result, CheckModuleReady).Status).To(Equal(StatusPass))
 	g.Expect(result.Passed()).To(BeFalse())
-}
-
-// controllerSnapshot returns a healthy snapshot with the Deployment
-// observation and the controller expectations replaced.
-func controllerSnapshot(
-	observation ObjectObservation,
-	expectations ControllerExpectations,
-) Snapshot {
-	snapshot := healthySnapshot()
-	snapshot.Deployment = observation
-
-	selectors := testSelectors()
-	selectors.Controller = expectations
-	snapshot.Selectors = selectors
-
-	return snapshot
-}
-
-// controllerExpectations returns the healthy expectations with the
-// given mutations applied.
-func controllerExpectations(mutate func(expectations *ControllerExpectations)) ControllerExpectations {
-	expectations := testSelectors().Controller
-	if mutate != nil {
-		mutate(&expectations)
-	}
-
-	return expectations
-}
-
-// mutatedDeployment returns the healthy Deployment with one mutation
-// applied to its first main container.
-func mutatedDeployment(mutateContainer func(container map[string]any)) *unstructured.Unstructured {
-	object := healthyDeployment()
-
-	containers := object.Object["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
-	mutateContainer(containers[0].(map[string]any))
-
-	return object
-}
-
-// TestEvaluateControllerImage covers the controller container image
-// contract: literal equality, token resolution, and the structural and
-// prerequisite findings.
-func TestEvaluateControllerImage(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		observation ObjectObservation
-		expectation func(expectations *ControllerExpectations)
-		deployment  func() *unstructured.Unstructured
-		status      string
-		field       string
-		contains    string
-	}{
-		{
-			name:        "literal image matches",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			status:      StatusPass,
-		},
-		{
-			name: "literal image mismatch",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				container["image"] = "registry.example.com/other:latest"
-			})},
-			status:   StatusFail,
-			field:    "spec.template.spec.containers[0].image",
-			contains: `want the defined image "registry.example.com/mock/controller@sha256:abc123"`,
-		},
-		{
-			name:        "token resolved at deploy time",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.ContainerImage = "{{RELATED_IMAGE_CONTROLLER}}"
-			},
-			status: StatusPass,
-		},
-		{
-			name: "token left unresolved",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				container["image"] = "{{RELATED_IMAGE_CONTROLLER}}"
-			})},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.ContainerImage = "{{RELATED_IMAGE_CONTROLLER}}"
-			},
-			status:   StatusFail,
-			field:    "spec.template.spec.containers[0].image",
-			contains: "unresolved token",
-		},
-		{
-			name: "token resolved to no image",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				delete(container, "image")
-			})},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.ContainerImage = "{{RELATED_IMAGE_CONTROLLER}}"
-			},
-			status:   StatusFail,
-			field:    "spec.template.spec.containers[0].image",
-			contains: "has no image",
-		},
-		{
-			name: "controller container missing",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				container["name"] = "other"
-			})},
-			status:   StatusFail,
-			field:    "spec.template.spec.containers",
-			contains: `container "manager" was not found`,
-		},
-		{
-			name: "malformed container list",
-			observation: ObjectObservation{Object: func() *unstructured.Unstructured {
-				object := healthyDeployment()
-				object.Object["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"] = "nope"
-
-				return object
-			}()},
-			status:   StatusFail,
-			field:    "spec.template.spec.containers",
-			contains: "must be an array of container objects",
-		},
-		{
-			name:        "no defined controller image",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.ContainerImage = ""
-			},
-			status: StatusSkipped,
-		},
-		{
-			name:        "missing deployment",
-			observation: ObjectObservation{},
-			status:      StatusSkipped,
-		},
-		{
-			name:        "deployment read error",
-			observation: ObjectObservation{Err: errors.New(testReadFailure)},
-			status:      StatusSkipped,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			g := NewWithT(t)
-
-			result := Evaluate(controllerSnapshot(test.observation, controllerExpectations(test.expectation)))
-
-			controllerImage := check(result, CheckControllerImage)
-			g.Expect(controllerImage.Status).To(Equal(test.status))
-			g.Expect(controllerImage.Field).To(Equal(test.field))
-			if test.contains != "" {
-				g.Expect(controllerImage.Message).To(ContainSubstring(test.contains))
-			}
-		})
-	}
-}
-
-// TestEvaluateInitContainer covers the init container contract: the
-// configured init container exists and runs the controller image, or
-// its own when the definition gives it one.
-func TestEvaluateInitContainer(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		observation ObjectObservation
-		expectation func(expectations *ControllerExpectations)
-		deployment  func() *unstructured.Unstructured
-		status      string
-		contains    string
-	}{
-		{
-			name:        "init container runs the controller image",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			status:      StatusPass,
-		},
-		{
-			name:        "init container runs its own defined image",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.InitContainerImage = testControllerImage
-			},
-			status: StatusPass,
-		},
-		{
-			name: "init container missing from the template",
-			observation: ObjectObservation{Object: func() *unstructured.Unstructured {
-				object := healthyDeployment()
-				templateSpec := object.Object["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
-				delete(templateSpec, "initContainers")
-
-				return object
-			}()},
-			status:   StatusFail,
-			contains: `init container "copy-manifests" was not found`,
-		},
-		{
-			name: "init container image mismatch",
-			observation: ObjectObservation{Object: func() *unstructured.Unstructured {
-				object := healthyDeployment()
-				initContainers := object.Object["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["initContainers"].([]any)
-				initContainers[0].(map[string]any)["image"] = "registry.example.com/other:latest"
-
-				return object
-			}()},
-			status:   StatusFail,
-			contains: `init container "copy-manifests" image is "registry.example.com/other:latest"`,
-		},
-		{
-			name:        "definition configures no init container",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.InitContainerName = ""
-			},
-			status: StatusSkipped,
-		},
-		{
-			name:        "missing deployment",
-			observation: ObjectObservation{},
-			status:      StatusSkipped,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			g := NewWithT(t)
-
-			result := Evaluate(controllerSnapshot(test.observation, controllerExpectations(test.expectation)))
-
-			initContainer := check(result, CheckInitContainer)
-			g.Expect(initContainer.Status).To(Equal(test.status))
-			if test.contains != "" {
-				g.Expect(initContainer.Message).To(ContainSubstring(test.contains))
-			}
-		})
-	}
-}
-
-// TestEvaluateRelatedImages covers the related images contract: every
-// declared name is a nonempty env var on the controller container.
-func TestEvaluateRelatedImages(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		observation ObjectObservation
-		expectation func(expectations *ControllerExpectations)
-		deployment  func() *unstructured.Unstructured
-		status      string
-		contains    string
-	}{
-		{
-			name:        "declared related image is set",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			status:      StatusPass,
-		},
-		{
-			name: "declared related image is not set",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				delete(container, "env")
-			})},
-			status:   StatusFail,
-			contains: `related image "RELATED_IMAGE_MOCK" is not set`,
-		},
-		{
-			name: "declared related image is set with an empty value",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				container["env"].([]any)[0].(map[string]any)["value"] = ""
-			})},
-			status:   StatusFail,
-			contains: `related image "RELATED_IMAGE_MOCK" is set on controller container "manager" with an empty value`,
-		},
-		{
-			name: "undeclared env var does not satisfy the contract",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				container["env"].([]any)[0].(map[string]any)["name"] = "RELATED_IMAGE_OTHER"
-			})},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.RelatedImages = []string{"RELATED_IMAGE_MOCK", "RELATED_IMAGE_OPERAND"}
-			},
-			status:   StatusFail,
-			contains: `related image "RELATED_IMAGE_OPERAND" is not set`,
-		},
-		{
-			name:        "definition declares no related images",
-			observation: ObjectObservation{Object: healthyDeployment()},
-			expectation: func(expectations *ControllerExpectations) {
-				expectations.RelatedImages = nil
-			},
-			status: StatusSkipped,
-		},
-		{
-			name: "controller container missing",
-			observation: ObjectObservation{Object: mutatedDeployment(func(container map[string]any) {
-				container["name"] = "other"
-			})},
-			status:   StatusFail,
-			contains: `container "manager" was not found`,
-		},
-		{
-			name:        "missing deployment",
-			observation: ObjectObservation{},
-			status:      StatusSkipped,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			g := NewWithT(t)
-
-			result := Evaluate(controllerSnapshot(test.observation, controllerExpectations(test.expectation)))
-
-			relatedImages := check(result, CheckRelatedImages)
-			g.Expect(relatedImages.Status).To(Equal(test.status))
-			if test.contains != "" {
-				g.Expect(relatedImages.Message).To(ContainSubstring(test.contains))
-			}
-		})
-	}
 }
 
 // TestEvaluatePlatformConfig covers the ConfigMap read and the
@@ -1608,7 +1269,7 @@ func TestEvaluatePlatformConfig(t *testing.T) {
 				snapshot.ConfigMap = ObjectObservation{Object: test.object}
 			}
 
-			result := Evaluate(snapshot)
+			result := EvaluateRecorded(snapshot)
 
 			configCheck := check(result, CheckPlatformConfig)
 			g.Expect(configCheck.Status).To(Equal(test.status))
@@ -1630,21 +1291,22 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		sn       func(snapshot *Snapshot)
+		sn       func(snapshot *RecordedSnapshot)
 		status   string
 		contains string
 	}{
 		{
 			name: "tolerant normalization matches the release",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.ConfigMap.Object.Object["data"].(map[string]any)["platformVersion"] = "v1.2.3"
 			},
 			status: StatusPass,
 		},
 		{
 			name: "prerelease and build components participate",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.ConfigMap.Object.Object["data"].(map[string]any)["platformVersion"] = "1.2.3-rc.1+build.2"
+				snapshot.Record.PlatformVersion = "1.2.3-rc.1+build.2"
 				snapshot.Module.Object.Object["status"].(map[string]any)["releases"] = []any{
 					map[string]any{"name": "platform", "version": "1.2.3-rc.1+build.2"},
 				}
@@ -1653,18 +1315,19 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "prerelease mismatch",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module.Object.Object["status"].(map[string]any)["releases"] = []any{
 					map[string]any{"name": "platform", "version": "1.2.3-rc.1"},
 				}
 				snapshot.ConfigMap.Object.Object["data"].(map[string]any)["platformVersion"] = "1.2.3-rc.2"
+				snapshot.Record.PlatformVersion = "1.2.3-rc.2"
 			},
 			status:   StatusFail,
 			contains: "reports platform version",
 		},
 		{
 			name: "version mismatch",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module.Object.Object["status"].(map[string]any)["releases"] = []any{
 					map[string]any{"name": "platform", "version": "1.2.4"},
 				}
@@ -1674,7 +1337,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "omitted releases field means no release reported yet",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				delete(snapshot.Module.Object.Object["status"].(map[string]any), "releases")
 			},
 			status:   StatusFail,
@@ -1682,7 +1345,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "empty releases array means no release reported yet",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module.Object.Object["status"].(map[string]any)["releases"] = []any{}
 			},
 			status:   StatusFail,
@@ -1690,7 +1353,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "other release entries do not satisfy the handshake",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module.Object.Object["status"].(map[string]any)["releases"] = []any{
 					map[string]any{"name": "other", "version": testPlatform},
 				}
@@ -1700,7 +1363,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "blank platform release version",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module.Object.Object["status"].(map[string]any)["releases"] = []any{
 					map[string]any{"name": "platform", "version": " "},
 				}
@@ -1710,7 +1373,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "unready module with a valid handshake still consumes",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module.Object.Object["status"].(map[string]any)["conditions"] = []any{
 					map[string]any{"type": "Ready", "status": "False"},
 					map[string]any{"type": "ProvisioningSucceeded", "status": "True"},
@@ -1720,7 +1383,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "missing module skips consumption",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.Module = ObjectObservation{NotFound: true}
 			},
 			status:   StatusSkipped,
@@ -1728,7 +1391,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 		},
 		{
 			name: "invalid config version skips consumption",
-			sn: func(snapshot *Snapshot) {
+			sn: func(snapshot *RecordedSnapshot) {
 				snapshot.ConfigMap.Object.Object["data"].(map[string]any)["platformVersion"] = "broken"
 			},
 			status:   StatusSkipped,
@@ -1747,7 +1410,7 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 			snapshot := healthySnapshot()
 			test.sn(&snapshot)
 
-			result := Evaluate(snapshot)
+			result := EvaluateRecorded(snapshot)
 
 			consumed := check(result, CheckPlatformConsumed)
 			g.Expect(consumed.Status).To(Equal(test.status))
@@ -1761,24 +1424,6 @@ func TestEvaluatePlatformConsumed(t *testing.T) {
 	}
 }
 
-// TestEvaluateUnresolvedNamespace covers the defensive skip when the
-// namespace was not resolved before evaluation.
-func TestEvaluateUnresolvedNamespace(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	snapshot := healthySnapshot()
-	snapshot.Namespace = ""
-
-	result := Evaluate(snapshot)
-
-	g.Expect(check(result, CheckDeployment).Status).To(Equal(StatusSkipped))
-	g.Expect(check(result, CheckPlatformConfig).Status).To(Equal(StatusSkipped))
-	g.Expect(check(result, CheckPlatformConsumed).Status).To(Equal(StatusSkipped))
-	g.Expect(check(result, CheckModuleReady).Status).To(Equal(StatusPass))
-}
-
 // TestEvaluateErrorPropagation checks that read errors surface as check
 // errors while other independent checks still report their observations.
 func TestEvaluateErrorPropagation(t *testing.T) {
@@ -1790,7 +1435,7 @@ func TestEvaluateErrorPropagation(t *testing.T) {
 	snapshot.Module = ObjectObservation{Err: errors.New(testReadFailure)}
 	snapshot.ConfigMap = ObjectObservation{Err: errors.New(testReadFailure)}
 
-	result := Evaluate(snapshot)
+	result := EvaluateRecorded(snapshot)
 
 	g.Expect(check(result, CheckModuleExists).Status).To(Equal(StatusError))
 	g.Expect(check(result, CheckPlatformConfig).Status).To(Equal(StatusError))

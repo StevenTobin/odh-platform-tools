@@ -83,12 +83,14 @@ func TestCLIDeployHelp(t *testing.T) {
 }
 
 // TestCLIDeployRequiresConfigAndPlatformVersion proves the required
-// flags are usage failures: exit code 2, no report, no cluster
-// contact.
+// flags are usage failures: exit code 2, no cluster contact. The
+// platform version is a command-line requirement, while the missing
+// module input — neither --source nor --config — fails inside the
+// invocation with its report written, classified invalid-options.
 func TestCLIDeployRequiresConfigAndPlatformVersion(t *testing.T) {
 	t.Parallel()
 
-	t.Run("missing config", func(t *testing.T) {
+	t.Run("missing module input", func(t *testing.T) {
 		t.Parallel()
 
 		g := NewWithT(t)
@@ -112,8 +114,11 @@ func TestCLIDeployRequiresConfigAndPlatformVersion(t *testing.T) {
 		}
 
 		g.Expect(exitCode).To(Equal(deploy.ExitUsage))
-		g.Expect(stdout.String()).To(BeEmpty())
-		g.Expect(stderr.String()).To(ContainSubstring(`"config"`))
+		g.Expect(stdout.String()).To(SatisfyAll(
+			ContainSubstring("failed"),
+			ContainSubstring("--config requires a local definition file"),
+		))
+		g.Expect(stderr.String()).To(ContainSubstring("invalid-options"))
 	})
 
 	t.Run("missing platform version", func(t *testing.T) {

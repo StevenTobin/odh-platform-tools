@@ -23,6 +23,7 @@ import (
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/util/option"
 )
 
@@ -40,8 +41,11 @@ const DefaultWaitPollInterval = time.Second
 
 // Options configures one deployment. It can be passed to New as a preset.
 type Options struct {
-	// DefinitionFile is the required, explicit module definition path.
+	// DefinitionFile names the local module definition.
 	DefinitionFile string
+
+	// SourceResolver acquires pinned manifest trees.
+	SourceResolver *source.Resolver
 
 	// RelatedImagesFile selects a YAML file. An empty path uses only the environment.
 	RelatedImagesFile string
@@ -119,11 +123,8 @@ func (o Options) Validate() error {
 
 // ValidateSettings checks settings before a client is constructed.
 func (o Options) ValidateSettings() error {
-	if o.DefinitionFile == "" {
-		return moduleerrors.New(
-			moduleerrors.ErrInvalidDeployOptions,
-			"invalid deploy options: DefinitionFile is required",
-		)
+	if o.DefinitionFile == "" || source.IsURI(o.DefinitionFile) {
+		return moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "invalid deploy options: DefinitionFile must be a local path")
 	}
 
 	if o.PlatformVersion == "" {

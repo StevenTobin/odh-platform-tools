@@ -144,8 +144,11 @@ spec:
                       values.
                     properties:
                       path:
-                        description: Path is the chart root relative to the definition
-                          file; empty uses its directory.
+                        description: |-
+                          Path is the chart root relative to the definition file; empty uses
+                          its directory. When the definition is read from a remote source,
+                          relative paths stay within that source's tree, and a self-contained
+                          git, image, or fs locator selects a different source.
                         type: string
                       values:
                         additionalProperties:
@@ -163,7 +166,10 @@ spec:
                       path:
                         description: |-
                           Path locates the kustomization relative to the definition file;
-                          empty uses its directory.
+                          empty uses its directory. When the definition is read from a
+                          remote source, relative paths stay within that source's tree, and
+                          a self-contained git, image, or fs locator selects a different
+                          source.
                         type: string
                     type: object
                 required:
@@ -239,6 +245,145 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic
+              deployment:
+                description: |-
+                  Deployment records the resolved settings of the latest deploy
+                  attempt. It is absent on objects written before this field
+                  existed; only deploy mutates it.
+                properties:
+                  attemptID:
+                    description: |-
+                      AttemptID is a nonempty opaque identifier, new for every deploy
+                      invocation that reaches record publication, including same-spec
+                      redeploys.
+                    minLength: 1
+                    type: string
+                  controllers:
+                    description: |-
+                      Controllers lists every rendered controller placement, keyed by
+                      namespace and name and sorted by those fields.
+                    items:
+                      description: |-
+                        DeploymentController records one rendered controller placement and
+                        its effective image inputs.
+                      properties:
+                        container:
+                          description: Container is the selected main container and
+                            its effective image.
+                          properties:
+                            image:
+                              description: |-
+                                Image is the effective literal image reference, preserving the
+                                supplied spelling; tags are never converted to digests.
+                              type: string
+                            name:
+                              description: Name is the selected container name.
+                              type: string
+                          required:
+                          - image
+                          - name
+                          type: object
+                        initContainer:
+                          description: |-
+                            InitContainer is the selected init container and its effective
+                            image, including the main-image fallback. It is absent when the
+                            definition selects no init container.
+                          properties:
+                            image:
+                              description: |-
+                                Image is the effective literal image reference, preserving the
+                                supplied spelling; tags are never converted to digests.
+                              type: string
+                            name:
+                              description: Name is the selected container name.
+                              type: string
+                          required:
+                          - image
+                          - name
+                          type: object
+                        name:
+                          description: Name is the actual rendered controller Deployment
+                            name.
+                          type: string
+                        namespace:
+                          description: Namespace is the actual rendered controller
+                            Deployment namespace.
+                          type: string
+                        relatedImages:
+                          description: |-
+                            RelatedImages records one entry per distinct declared
+                            related-image name, keyed and sorted by name. An empty list means
+                            the definition declares none; a null Value inside an entry marks
+                            a missing or unresolved value, distinct from an explicitly empty
+                            literal.
+                          items:
+                            description: |-
+                              DeploymentRelatedImage records the effective value of one declared
+                              related-image environment variable.
+                            properties:
+                              name:
+                                description: Name is the declared related-image environment
+                                  variable name.
+                                type: string
+                              value:
+                                description: |-
+                                  Value is the effective literal captured after all override
+                                  precedence. It is null when the value is absent or not resolvable
+                                  as a literal without reading external environment sources; an
+                                  explicitly empty literal remains an empty string. Neither
+                                  satisfies an image requirement.
+                                nullable: true
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
+                      required:
+                      - container
+                      - name
+                      - namespace
+                      type: object
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - namespace
+                    - name
+                    x-kubernetes-list-type: map
+                  namespace:
+                    description: |-
+                      Namespace is the invocation and render namespace, which also
+                      holds the platform ConfigMap.
+                    type: string
+                  observedGeneration:
+                    description: |-
+                      ObservedGeneration is the live definition generation to which the
+                      record belongs; it is not a readiness claim.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  phase:
+                    description: Phase is the apply outcome of the attempt.
+                    enum:
+                    - Applying
+                    - Applied
+                    - Failed
+                    type: string
+                  platformVersion:
+                    description: |-
+                      PlatformVersion is the canonical platform version supplied to
+                      deploy.
+                    type: string
+                required:
+                - attemptID
+                - controllers
+                - namespace
+                - observedGeneration
+                - phase
+                - platformVersion
+                type: object
               observedGeneration:
                 description: The generation observed by the resource controller.
                 format: int64

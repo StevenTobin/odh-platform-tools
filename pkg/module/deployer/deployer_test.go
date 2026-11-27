@@ -251,7 +251,6 @@ func TestNewResolvesOptionsInOrder(t *testing.T) {
 		WaitPollInterval: DefaultWaitPollInterval,
 	}))
 	g.Expect(empty.client).To(BeNil())
-	g.Expect(empty.stage).To(Equal(stageNew))
 
 	preset := testOptions()
 	preset.FieldManager = "preset.example"
@@ -318,12 +317,6 @@ func TestNewResolvesOptionsInOrder(t *testing.T) {
 	var nilOption DeployerOption
 	g.Expect(New(preset, nilOption).options).To(Equal(resolvedPreset))
 	g.Expect(New(preset, option.FunctionalOption[Options](nil)).options).To(Equal(resolvedPreset))
-
-	// Separately constructed deployers hold independent state.
-	first, second := New(preset), New(preset)
-	first.fail()
-	g.Expect(first.stage).To(Equal(stageFailed))
-	g.Expect(second.stage).To(Equal(stageNew))
 }
 
 // TestNewInitializesRetryPolicy proves every construction receives the
@@ -388,7 +381,7 @@ func TestLoadRejectsInvalidOptions(t *testing.T) {
 		noClient    bool
 		options     func(root string) Options
 	}{
-		{"missing definition file", "invalid deploy options: DefinitionFile is required", false, true, false, func(string) Options {
+		{"missing definition file", "invalid deploy options: DefinitionFile must be a local path", false, true, false, func(string) Options {
 			options := testOptions()
 			options.DefinitionFile = ""
 			return options
@@ -495,10 +488,9 @@ func TestLoadRejectsInvalidOptions(t *testing.T) {
 				target = New(options, WithClient(fixture.client))
 			}
 
-			err := target.Load(t.Context())
+			_, err := target.Apply(t.Context())
 			g.Expect(err).To(HaveOccurred())
 			g.Expect(errors.Is(err, moduleerrors.ErrInvalidDeployOptions)).To(BeTrue())
-			g.Expect(errors.Is(err, moduleerrors.ErrStageSequence)).To(BeFalse())
 
 			if testCase.prefix {
 				g.Expect(err.Error()).To(HavePrefix(testCase.message))
@@ -510,9 +502,6 @@ func TestLoadRejectsInvalidOptions(t *testing.T) {
 			// terminal.
 			g.Expect(fixture.applies).To(BeEmpty())
 			g.Expect(fixture.gets).To(BeEmpty())
-			g.Expect(target.Render(t.Context())).NotTo(Succeed())
-			g.Expect(target.Deploy(t.Context())).NotTo(Succeed())
-			g.Expect(errors.Is(target.Render(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
 		})
 	}
 }
@@ -535,7 +524,7 @@ func TestLoadSnapshotsImagesAndDefaults(t *testing.T) {
 
 	target := newTestDeployer(t, testOptions(), fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
 
 	g.Expect(target.images).To(Equal(map[string]string{
 		"RELATED_IMAGE_ALPHA":      "quay.io/example/alpha:v1",
@@ -568,7 +557,7 @@ func TestLoadAcceptsNoncanonicalVersion(t *testing.T) {
 
 	target := newTestDeployer(t, options, fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
 	g.Expect(target.release.Version.String()).To(Equal("2.19.0+dev"))
 }
 
@@ -588,76 +577,9 @@ func TestLoadKeepsExplicitNamespace(t *testing.T) {
 
 	target := newTestDeployer(t, options, fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
 
 	g.Expect(target.options.Namespace).To(Equal("applications"))
-}
-
-// TestStageSequence proves stages run exactly in Load → Render →
-// Deploy order: out-of-order, repeated, and post-success calls reject
-// with the sequence sentinel and no client call.
-func TestStageSequence(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	fixture := newPrepareCluster(t)
-	root := composeRoot(t, literalControllerDefinitionYAML, composeTemplateYAML)
-
-	target := newTestDeployer(t, testOptions(), fixture, root)
-
-	// Render and Deploy before Load reject without any client call,
-	// with the exact stage-numbered diagnostics.
-	g.Expect(target.Render(t.Context()).Error()).To(Equal(
-		"invalid deployer stage sequence: stage 2 cannot follow 0"))
-	g.Expect(target.Deploy(t.Context()).Error()).To(Equal(
-		"invalid deployer stage sequence: stage 3 cannot follow 0"))
-	g.Expect(errors.Is(target.Render(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(errors.Is(target.Deploy(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(fixture.applies).To(BeEmpty())
-
-	g.Expect(target.Load(t.Context())).To(Succeed())
-
-	// Deploy before Render, and a repeated Load, reject the same way.
-	g.Expect(errors.Is(target.Deploy(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(errors.Is(target.Load(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(fixture.applies).To(BeEmpty())
-
-	g.Expect(target.Render(t.Context())).To(Succeed())
-
-	g.Expect(errors.Is(target.Render(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(fixture.applies).To(BeEmpty())
-
-	g.Expect(target.Deploy(t.Context())).To(Succeed())
-
-	// A successful invocation accepts no further stage.
-	g.Expect(errors.Is(target.Deploy(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(errors.Is(target.Load(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-}
-
-// TestFailedStageIsTerminal proves a stage failure makes the
-// invocation terminal: no later stage call performs input or output.
-// The failure is a real one — a definition file the loader cannot
-// read.
-func TestFailedStageIsTerminal(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	fixture := newPrepareCluster(t)
-	root := composeRoot(t, literalControllerDefinitionYAML, composeTemplateYAML)
-
-	options := testOptions()
-	options.DefinitionFile = filepath.Join(root, "missing.yaml")
-
-	target := New(options, WithClient(fixture.client))
-
-	g.Expect(target.Load(t.Context())).NotTo(Succeed())
-
-	g.Expect(errors.Is(target.Load(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(errors.Is(target.Render(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(errors.Is(target.Deploy(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(fixture.applies).To(BeEmpty())
 }
 
 // TestLoadAndRenderAreClientFree proves the local stages perform no
@@ -673,8 +595,8 @@ func TestLoadAndRenderAreClientFree(t *testing.T) {
 
 	target := newTestDeployer(t, testOptions(), fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
-	g.Expect(target.Render(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
+	g.Expect(target.render(t.Context())).To(Succeed())
 
 	g.Expect(fixture.applies).To(BeEmpty())
 	g.Expect(fixture.gets).To(BeEmpty())
@@ -686,28 +608,6 @@ func TestLoadAndRenderAreClientFree(t *testing.T) {
 	g.Expect(deployment).NotTo(BeNil())
 	g.Expect(deployment.Object).To(jq.Match(`.metadata.namespace == "run-namespace"`))
 	g.Expect(findResource(target.resources, "ConfigMap", "odh-synthetic-config")).NotTo(BeNil())
-}
-
-// TestRenderFailureIsTerminal proves a real render failure — a chart
-// template the backend cannot parse — is terminal and never reaches a
-// client call.
-func TestRenderFailureIsTerminal(t *testing.T) {
-	t.Parallel()
-
-	g := NewWithT(t)
-
-	fixture := newPrepareCluster(t)
-	root := composeRoot(t, literalControllerDefinitionYAML, brokenTemplateYAML)
-
-	target := newTestDeployer(t, testOptions(), fixture, root)
-
-	g.Expect(target.Load(t.Context())).To(Succeed())
-	g.Expect(target.Render(t.Context())).To(HaveOccurred())
-
-	g.Expect(errors.Is(target.Render(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
-	g.Expect(fixture.applies).To(BeEmpty())
-	g.Expect(target.Deploy(t.Context())).NotTo(Succeed())
-	g.Expect(fixture.applies).To(BeEmpty())
 }
 
 // TestDeploySequencesPrepareApply proves Deploy runs its remote steps
@@ -725,11 +625,10 @@ func TestDeploySequencesPrepareApply(t *testing.T) {
 
 	target := newTestDeployer(t, testOptions(), fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
-	g.Expect(target.Render(t.Context())).To(Succeed())
-	g.Expect(target.Deploy(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
+	g.Expect(target.render(t.Context())).To(Succeed())
+	g.Expect(target.deploy(t.Context())).To(Succeed())
 
-	g.Expect(target.stage).To(Equal(stageDeployed))
 	g.Expect(target.applied).To(BeTrue())
 
 	// The preparation applied the embedded CRD, then the definition,
@@ -775,9 +674,9 @@ func TestDeployForwardsEffectiveFieldManager(t *testing.T) {
 
 		target := newTestDeployer(t, options, fixture, root)
 
-		g.Expect(target.Load(t.Context())).To(Succeed())
-		g.Expect(target.Render(t.Context())).To(Succeed())
-		g.Expect(target.Deploy(t.Context())).To(Succeed())
+		g.Expect(target.load(t.Context())).To(Succeed())
+		g.Expect(target.render(t.Context())).To(Succeed())
+		g.Expect(target.deploy(t.Context())).To(Succeed())
 
 		// Every write — both preparation applies and both payload
 		// applies — claimed its fields under the invocation's
@@ -799,9 +698,9 @@ func TestDeployForwardsEffectiveFieldManager(t *testing.T) {
 
 		target := newTestDeployer(t, testOptions(), fixture, root)
 
-		g.Expect(target.Load(t.Context())).To(Succeed())
-		g.Expect(target.Render(t.Context())).To(Succeed())
-		g.Expect(target.Deploy(t.Context())).To(Succeed())
+		g.Expect(target.load(t.Context())).To(Succeed())
+		g.Expect(target.render(t.Context())).To(Succeed())
+		g.Expect(target.deploy(t.Context())).To(Succeed())
 
 		g.Expect(fixture.applyOptions).To(HaveLen(4))
 		for _, captured := range fixture.applyOptions {
@@ -828,12 +727,11 @@ func TestDeployPreparationFailureStopsBeforePayload(t *testing.T) {
 		root := composeRoot(t, literalControllerDefinitionYAML, composeTemplateYAML)
 		target := newTestDeployer(t, testOptions(), fixture, root)
 
-		g.Expect(target.Load(t.Context())).To(Succeed())
-		g.Expect(target.Render(t.Context())).To(Succeed())
+		g.Expect(target.load(t.Context())).To(Succeed())
+		g.Expect(target.render(t.Context())).To(Succeed())
 
-		err := target.Deploy(t.Context())
+		err := target.deploy(t.Context())
 		g.Expect(err).To(HaveOccurred())
-		g.Expect(errors.Is(err, moduleerrors.ErrStageSequence)).To(BeFalse())
 
 		// No payload write ran, and no owner is confirmed.
 		payloadApplies, _ := fixture.applyIndex(preparePayloadDeploymentWrite)
@@ -842,7 +740,6 @@ func TestDeployPreparationFailureStopsBeforePayload(t *testing.T) {
 		g.Expect(target.applied).To(BeFalse())
 
 		// The failed invocation is terminal.
-		g.Expect(errors.Is(target.Deploy(t.Context()), moduleerrors.ErrStageSequence)).To(BeTrue())
 	})
 
 	t.Run("definition apply failure", func(t *testing.T) {
@@ -856,10 +753,10 @@ func TestDeployPreparationFailureStopsBeforePayload(t *testing.T) {
 		root := composeRoot(t, literalControllerDefinitionYAML, composeTemplateYAML)
 		target := newTestDeployer(t, testOptions(), fixture, root)
 
-		g.Expect(target.Load(t.Context())).To(Succeed())
-		g.Expect(target.Render(t.Context())).To(Succeed())
+		g.Expect(target.load(t.Context())).To(Succeed())
+		g.Expect(target.render(t.Context())).To(Succeed())
 
-		g.Expect(target.Deploy(t.Context())).To(HaveOccurred())
+		g.Expect(target.deploy(t.Context())).To(HaveOccurred())
 
 		payloadApplies, _ := fixture.applyIndex(preparePayloadDeploymentWrite)
 		g.Expect(payloadApplies).To(Equal(0))
@@ -884,10 +781,10 @@ func TestDeployApplyFailureRetainsOwner(t *testing.T) {
 	root := composeRoot(t, literalControllerDefinitionYAML, composeTemplateYAML)
 	target := newTestDeployer(t, testOptions(), fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
-	g.Expect(target.Render(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
+	g.Expect(target.render(t.Context())).To(Succeed())
 
-	err := target.Deploy(t.Context())
+	err := target.deploy(t.Context())
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, moduleerrors.ErrDeployApply)).To(BeTrue())
 
@@ -967,8 +864,8 @@ func TestLoadRenderComposeRealServices(t *testing.T) {
 
 	target := newTestDeployer(t, options, fixture, root)
 
-	g.Expect(target.Load(t.Context())).To(Succeed())
-	g.Expect(target.Render(t.Context())).To(Succeed())
+	g.Expect(target.load(t.Context())).To(Succeed())
+	g.Expect(target.render(t.Context())).To(Succeed())
 
 	// The local stages never touched the cluster.
 	g.Expect(fixture.applies).To(BeEmpty())
@@ -1004,7 +901,7 @@ func TestLoadRenderComposeRealServices(t *testing.T) {
 	// Deploy runs the real owner preparation and the real payload
 	// apply over the fake cluster: the CRD, the definition, then the
 	// whole rendered payload.
-	g.Expect(target.Deploy(t.Context())).To(Succeed())
+	g.Expect(target.deploy(t.Context())).To(Succeed())
 
 	crdApplies, crdFirst := fixture.applyIndex(prepareCRDWrite)
 	definitionApplies, definitionFirst := fixture.applyIndex(prepareDefinitionWrite)

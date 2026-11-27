@@ -27,7 +27,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/lburgazzoli/odh-platform-tools/pkg/k8s"
-	"github.com/lburgazzoli/odh-platform-tools/pkg/module/deployer/images"
 )
 
 // phaseReady is the framework reconciler's ready phase name.
@@ -81,30 +80,6 @@ type ObjectObservation struct {
 	Err error
 }
 
-// Snapshot is one complete observation cycle: everything Evaluate needs,
-// with no Kubernetes calls of its own. A later polling layer populates a
-// fresh snapshot per cycle.
-type Snapshot struct {
-	// Selectors identify the observed objects.
-	Selectors Selectors
-
-	// Namespace is the resolved namespace for namespaced objects.
-	Namespace string
-
-	// Discovery is the module group/version discovery outcome.
-	Discovery APIDiscovery
-
-	// Module is the module custom resource read outcome, populated only
-	// when a usable cluster-scoped mapping exists.
-	Module ObjectObservation
-
-	// Deployment is the controller Deployment read outcome.
-	Deployment ObjectObservation
-
-	// ConfigMap is the platform ConfigMap read outcome.
-	ConfigMap ObjectObservation
-}
-
 // ModuleMapping selects the non-subresource APIResource serving the module
 // kind from one discovery document. found is false when no such resource
 // exists; a namespaced mapping is returned with found true so callers can
@@ -136,66 +111,43 @@ func hasStatusEndpoint(resources []metav1.APIResource, resourceName string) bool
 	return false
 }
 
-// Evaluate judges one complete observation cycle. It performs no I/O and
-// no mutation; every read outcome is already in the snapshot. Independent
-// checks are evaluated even when another branch fails, and a prerequisite
-// failure skips a check only when its required input is actually
-// unavailable.
-func Evaluate(snapshot Snapshot) Result {
-	result := Result{Namespace: snapshot.Namespace}
-	checks := make([]CheckResult, 0, 10)
-
-	api := evaluateModuleAPI(snapshot.Selectors, snapshot.Discovery)
+// appendModuleChecks appends the four module checks and reports
+// whether the module custom resource was fetched, with its observed
+// status, which the platform consumption check needs.
+func appendModuleChecks(
+	checks []CheckResult,
+	selectors Selectors,
+	discovery APIDiscovery,
+	module ObjectObservation,
+) ([]CheckResult, bool, statusObservation) {
+	api := evaluateModuleAPI(selectors, discovery)
 	checks = append(checks, api.check)
 
 	moduleIdentity := func(id string) CheckResult {
-		return CheckResult{ID: id, GVK: snapshot.Selectors.Module, Name: snapshot.Selectors.ModuleName}
+		return CheckResult{ID: id, GVK: selectors.Module, Name: selectors.ModuleName}
 	}
-
-	moduleFetched := false
-	var status statusObservation
 
 	if !api.usable {
-		checks = append(checks,
+		return append(checks,
 			skipped(moduleIdentity(CheckModuleExists), "module existence requires a usable cluster-scoped API mapping"),
 			skipped(moduleIdentity(CheckModuleContract), "status validation requires a usable cluster-scoped API mapping"),
-			skipped(moduleIdentity(CheckModuleReady), "readiness requires a usable cluster-scoped API mapping"))
-	} else {
-		exists, fetched := evaluateModuleExists(snapshot.Selectors, snapshot.Module)
-		checks = append(checks, exists)
-
-		if fetched {
-			moduleFetched = true
-			status = observeStatus(snapshot.Module.Object)
-
-			checks = append(checks,
-				evaluateModuleContract(snapshot.Selectors, status),
-				evaluateModuleReady(snapshot.Selectors, snapshot.Module.Object, status))
-		} else {
-			checks = append(checks,
-				skipped(moduleIdentity(CheckModuleContract), "status validation requires the module custom resource"),
-				skipped(moduleIdentity(CheckModuleReady), "readiness requires the module custom resource"))
-		}
+			skipped(moduleIdentity(CheckModuleReady), "readiness requires a usable cluster-scoped API mapping")), false, statusObservation{}
 	}
 
-	checks = append(checks, evaluateDeployment(snapshot.Namespace, snapshot.Selectors, snapshot.Deployment))
+	exists, fetched := evaluateModuleExists(selectors, module)
+	checks = append(checks, exists)
 
-	checks = append(checks,
-		evaluateControllerImage(snapshot.Namespace, snapshot.Selectors, snapshot.Deployment),
-		evaluateInitContainer(snapshot.Namespace, snapshot.Selectors, snapshot.Deployment),
-		evaluateRelatedImages(snapshot.Namespace, snapshot.Selectors, snapshot.Deployment))
+	if !fetched {
+		return append(checks,
+			skipped(moduleIdentity(CheckModuleContract), "status validation requires the module custom resource"),
+			skipped(moduleIdentity(CheckModuleReady), "readiness requires the module custom resource")), false, statusObservation{}
+	}
 
-	configCheck, platformVersion, platformVersionValid :=
-		evaluatePlatformConfig(snapshot.Namespace, snapshot.Selectors, snapshot.ConfigMap)
-	checks = append(checks, configCheck)
+	status := observeStatus(module.Object)
 
-	checks = append(checks, evaluatePlatformConsumed(
-		snapshot.Selectors, moduleFetched, status,
-		snapshot.Selectors.ConfigMapName, platformVersion, platformVersionValid))
-
-	result.Checks = checks
-
-	return result
+	return append(checks,
+		evaluateModuleContract(selectors, status),
+		evaluateModuleReady(selectors, module.Object, status)), true, status
 }
 
 // moduleAPIEvaluation pairs the API check with the mapping usability the
@@ -488,230 +440,6 @@ func deploymentTemplate(namespace string, observation ObjectObservation) (podTem
 	return observePodTemplate(observation.Object), ""
 }
 
-// evaluateControllerImage proves the controller container runs the
-// defined controller image: a literal must match exactly; a whole
-// {{SOURCE}} token must have been resolved at deploy time to a
-// nonempty image that is not the raw token.
-func evaluateControllerImage(
-	namespace string,
-	selectors Selectors,
-	observation ObjectObservation,
-) CheckResult {
-	identity := CheckResult{
-		ID:        CheckControllerImage,
-		GVK:       k8s.Deployment,
-		Namespace: namespace,
-		Name:      selectors.DeploymentName,
-	}
-
-	expectations := selectors.Controller
-
-	if expectations.ContainerImage == "" {
-		return skipped(identity, "controller image validation requires a defined controller image")
-	}
-
-	template, reason := deploymentTemplate(namespace, observation)
-	if reason != "" {
-		return skipped(identity, "controller image validation "+reason)
-	}
-
-	findings := append([]violation{}, template.containerFindings...)
-
-	container := findContainer(template.containers, expectations.ContainerName)
-	if container == nil {
-		findings = append(findings, violation{
-			field: "spec.template.spec.containers",
-			message: fmt.Sprintf("container %q was not found in Deployment %q; the definition selects it as the controller container",
-				expectations.ContainerName, selectors.DeploymentName),
-		})
-	} else {
-		findings = append(findings, controllerImageFindings(
-			fmt.Sprintf("spec.template.spec.containers[%d].image", container.Index),
-			"container", container.Name, container.Image, expectations.ContainerImage)...)
-	}
-
-	if len(findings) == 0 {
-		if _, token := images.ImageSourceKey(expectations.ContainerImage); token {
-			return passed(identity, fmt.Sprintf(
-				"container %q runs %s, the deploy-time resolution of the definition's %s image source",
-				expectations.ContainerName, container.Image, expectations.ContainerImage))
-		}
-
-		return passed(identity, fmt.Sprintf(
-			"container %q runs the defined image %s", expectations.ContainerName, container.Image))
-	}
-
-	return failedFindings(identity, findings)
-}
-
-// evaluateInitContainer proves the configured init container exists and
-// runs the controller image, unless the definition gives it its own. A
-// definition that configures no init container skips the check.
-func evaluateInitContainer(
-	namespace string,
-	selectors Selectors,
-	observation ObjectObservation,
-) CheckResult {
-	identity := CheckResult{
-		ID:        CheckInitContainer,
-		GVK:       k8s.Deployment,
-		Namespace: namespace,
-		Name:      selectors.DeploymentName,
-	}
-
-	expectations := selectors.Controller
-
-	if expectations.InitContainerName == "" {
-		return skipped(identity, "definition configures no init container")
-	}
-
-	expectedImage := expectations.InitContainerImage
-	if expectedImage == "" {
-		expectedImage = expectations.ContainerImage
-	}
-
-	if expectedImage == "" {
-		return skipped(identity, "init container validation requires a defined controller image")
-	}
-
-	template, reason := deploymentTemplate(namespace, observation)
-	if reason != "" {
-		return skipped(identity, "init container validation "+reason)
-	}
-
-	findings := append([]violation{}, template.initContainerFindings...)
-
-	init := findContainer(template.initContainers, expectations.InitContainerName)
-	if init == nil {
-		findings = append(findings, violation{
-			field: "spec.template.spec.initContainers",
-			message: fmt.Sprintf("init container %q was not found in Deployment %q; the definition selects it as the controller init container",
-				expectations.InitContainerName, selectors.DeploymentName),
-		})
-	} else {
-		findings = append(findings, controllerImageFindings(
-			fmt.Sprintf("spec.template.spec.initContainers[%d].image", init.Index),
-			"init container", init.Name, init.Image, expectedImage)...)
-	}
-
-	if len(findings) == 0 {
-		if _, token := images.ImageSourceKey(expectedImage); token {
-			return passed(identity, fmt.Sprintf(
-				"init container %q runs %s, the deploy-time resolution of the definition's %s image source",
-				expectations.InitContainerName, init.Image, expectedImage))
-		}
-
-		return passed(identity, fmt.Sprintf(
-			"init container %q runs the controller image %s", expectations.InitContainerName, init.Image))
-	}
-
-	return failedFindings(identity, findings)
-}
-
-// evaluateRelatedImages proves every related image the definition
-// declares is set as a nonempty env var on the controller container,
-// matching the deployer's injection. A definition that declares none
-// skips the check.
-func evaluateRelatedImages(
-	namespace string,
-	selectors Selectors,
-	observation ObjectObservation,
-) CheckResult {
-	identity := CheckResult{
-		ID:        CheckRelatedImages,
-		GVK:       k8s.Deployment,
-		Namespace: namespace,
-		Name:      selectors.DeploymentName,
-	}
-
-	expectations := selectors.Controller
-
-	if len(expectations.RelatedImages) == 0 {
-		return skipped(identity, "definition declares no related images")
-	}
-
-	template, reason := deploymentTemplate(namespace, observation)
-	if reason != "" {
-		return skipped(identity, "related images validation "+reason)
-	}
-
-	findings := append([]violation{}, template.containerFindings...)
-
-	container := findContainer(template.containers, expectations.ContainerName)
-	if container == nil {
-		findings = append(findings, violation{
-			field: "spec.template.spec.containers",
-			message: fmt.Sprintf("container %q was not found in Deployment %q; the definition selects it as the controller container",
-				expectations.ContainerName, selectors.DeploymentName),
-		})
-	} else {
-		for _, name := range expectations.RelatedImages {
-			field := fmt.Sprintf("spec.template.spec.containers[%d].env", container.Index)
-
-			value, found := container.Env[name]
-			switch {
-			case !found:
-				findings = append(findings, violation{
-					field: field,
-					message: fmt.Sprintf("related image %q is not set on controller container %q",
-						name, container.Name),
-				})
-			case value == "":
-				findings = append(findings, violation{
-					field: field,
-					message: fmt.Sprintf("related image %q is set on controller container %q with an empty value",
-						name, container.Name),
-				})
-			}
-		}
-	}
-
-	if len(findings) == 0 {
-		return passed(identity, fmt.Sprintf(
-			"controller container %q sets every declared related image env var (%s)",
-			expectations.ContainerName, strings.Join(expectations.RelatedImages, ", ")))
-	}
-
-	return failedFindings(identity, findings)
-}
-
-// controllerImageFindings judges one live container image against a
-// defined image expectation. A literal must match exactly; a whole
-// {{SOURCE}} token must have been resolved at deploy time to a
-// nonempty image that is not the raw token — the exact resolved value
-// is not observable read-only. The role names the container kind in
-// messages.
-func controllerImageFindings(field string, role string, name string, live string, expected string) []violation {
-	if key, token := images.ImageSourceKey(expected); token {
-		switch live {
-		case "":
-			return []violation{{
-				field: field,
-				message: fmt.Sprintf("%s %q has no image; the definition's image source {{%s}} must be resolved at deploy time",
-					role, name, key),
-			}}
-		case expected:
-			return []violation{{
-				field: field,
-				message: fmt.Sprintf("%s %q image is the unresolved token {{%s}}; deploy must resolve it",
-					role, name, key),
-			}}
-		default:
-			return nil
-		}
-	}
-
-	if live != expected {
-		return []violation{{
-			field: field,
-			message: fmt.Sprintf("%s %q image is %q; want the defined image %q",
-				role, name, live, expected),
-		}}
-	}
-
-	return nil
-}
-
 // observeDeploymentConditions scans Deployment status conditions for the
 // progress-deadline failure. Malformed entries are findings.
 func observeDeploymentConditions(entries []any) (bool, []violation) {
@@ -764,13 +492,18 @@ func observeDeploymentConditions(entries []any) (bool, []violation) {
 	return deadlineExceeded, findings
 }
 
-// evaluatePlatformConfig returns the check result plus the normalized
-// platform version and its validity, which the consumption check
-// compares.
-func evaluatePlatformConfig(
+// evaluatePlatformConfigVersion judges the primary platform ConfigMap
+// against an optional recorded platform version: an empty expectation
+// means file-based validation, which only requires a valid semantic
+// version; a recorded expectation additionally requires the reported
+// version to equal it under canonical semver comparison, so
+// equivalent spellings match. It returns like
+// evaluatePlatformConfig.
+func evaluatePlatformConfigVersion(
 	namespace string,
 	selectors Selectors,
 	observation ObjectObservation,
+	expectedVersion string,
 ) (CheckResult, string, bool) {
 	identity := CheckResult{
 		ID:        CheckPlatformConfig,
@@ -815,6 +548,12 @@ func evaluatePlatformConfig(
 	}
 
 	normalized := parsed.String()
+
+	if expectedVersion != "" && normalized != expectedVersion {
+		return failed(identity, "data."+platformVersionKey, fmt.Sprintf(
+			"%s in namespace %q reports %s %s; want the recorded platform version %s",
+			target, namespace, platformVersionKey, normalized, expectedVersion)), "", false
+	}
 
 	return passed(identity, fmt.Sprintf(
 			"%s in namespace %q reports %s %s", target, namespace, platformVersionKey, normalized)),

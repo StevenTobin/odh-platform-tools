@@ -31,32 +31,9 @@ import (
 	"k8s.io/kubectl/pkg/polymorphichelpers"
 )
 
-// Wait observes matching controller Deployments after a successful Deploy.
-// Targets are deduplicated by namespace/name and judged by kubectl rollout
-// semantics under one shared budget. Missing, replaced, or terminating
-// objects remain pending. A failed observation is a problem, not a
-// verdict: the wait keeps polling under the budget, and a wait that
-// fails reports the most recent problem alongside the budget outcome.
-// A failed wait retains the completed apply.
-func (r *Deployer) Wait(ctx context.Context) error {
-	if r.stage != stageDeployed {
-		return moduleerrors.New(
-			moduleerrors.ErrStageSequence,
-			"invalid deployer stage sequence: Wait requires a successful Deploy",
-		)
-	}
-
-	if r.waited {
-		return moduleerrors.New(
-			moduleerrors.ErrStageSequence,
-			"invalid deployer stage sequence: Wait already ran",
-		)
-	}
-
-	r.waited = true
-
+// waitForRollout observes matching controller Deployments after apply.
+func (r *Deployer) waitForRollout(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		r.fail()
 		return err
 	}
 
@@ -64,7 +41,6 @@ func (r *Deployer) Wait(ctx context.Context) error {
 	r.waitTargets = targets
 
 	if len(targets) == 0 {
-		r.fail()
 		return moduleerrors.New(
 			moduleerrors.ErrWaitTargetMissing,
 			fmt.Sprintf("no rendered controller deployment matched the wait target: module %s controller deployment %q",
@@ -74,7 +50,6 @@ func (r *Deployer) Wait(ctx context.Context) error {
 	}
 
 	if err := r.observeUntilRolledOut(ctx); err != nil {
-		r.fail()
 		return err
 	}
 

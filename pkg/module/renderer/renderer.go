@@ -31,11 +31,18 @@ import (
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/renderer/helm"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/renderer/kustomize"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 )
 
 // Render uses the backend selected by definition. Apply ordering precedes caller
 // post-renderers, then CheckReserved validates the final output. Failures return
 // nil resources. Cancellation is cooperative; native rendering is not interruptible.
+//
+// Without a source base, definitionFile anchors manifest resolution with its
+// local-path semantics — unless the definition authors a self-contained
+// manifest locator, which acquires through the resolver. With a source base —
+// see WithSourceBase — the resolved input anchors authored manifest paths
+// instead, and self-contained locators acquire through the resolver.
 func Render(
 	ctx context.Context,
 	definition toolApi.PlatformModuleDefinition,
@@ -48,7 +55,7 @@ func Render(
 
 	options := resolveOptions(opts...)
 
-	native, err := backendFor(definition, definitionFile, options.Namespace)
+	native, err := backend(ctx, definition, definitionFile, options)
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +73,47 @@ func resolveOptions(opts ...RenderOption) RenderOptions {
 	}
 
 	return options
+}
+
+// backend builds the native renderer for the definition's format. A
+// resolved source base selects tree-aware manifest resolution;
+// without one the definition file keeps its native semantics — except
+// an authored self-contained manifest locator, which acquires its own
+// source through the resolver instead of resolving against the
+// definition file's placement, so a portable document lints and
+// deploys from any local config path.
+func backend(
+	ctx context.Context,
+	definition toolApi.PlatformModuleDefinition,
+	definitionFile string,
+	options RenderOptions,
+) (enginetypes.Renderer, error) {
+	if options.SourceBase.Filesystem() == nil &&
+		!source.IsURI(authoredManifestPath(definition)) {
+		return backendFor(definition, definitionFile, options.Namespace)
+	}
+
+	target, err := resolveTarget(ctx, definition, options)
+	if err != nil {
+		return nil, err
+	}
+
+	if target.filesystem == nil {
+		return backendFor(definition, target.definitionFile, options.Namespace)
+	}
+
+	switch definition.Spec.Manifests.Format {
+	case toolApi.FormatHelm:
+		return helm.NewFromFS(definition, target.filesystem, target.entry, options.Namespace)
+	case toolApi.FormatKustomize:
+		return kustomize.NewFromFS(definition, target.filesystem, target.entry, options.Namespace)
+	default:
+		detail := fmt.Errorf("unsupported manifest format %q for module %s",
+			definition.Spec.Manifests.Format,
+			definition.Name)
+		return nil, moduleerrors.New(moduleerrors.ErrInvalidDefinition,
+			"invalid module definition: "+detail.Error(), moduleerrors.WithCause(detail))
+	}
 }
 
 func backendFor(

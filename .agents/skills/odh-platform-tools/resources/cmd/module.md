@@ -14,7 +14,7 @@ to adapt the CI workflow template. The per-command recipes assume this page:
 ## How the pieces fit
 
 A module is one `PlatformModuleDefinition`
-(`config.opendatahub.io/v1alpha1`, cluster-scoped) plus a local manifest
+(`config.opendatahub.io/v1alpha1`, cluster-scoped) plus a manifest
 source — a Helm chart or a Kustomize tree. The definition describes the
 controller package: which backend renders it, which Deployment is the
 controller, which related-image names it consumes, and the identity of the
@@ -23,8 +23,10 @@ module instance.
 The `module` command group does not orchestrate the workflow end to end.
 Each command is one separate step:
 
-1. `module generate` infers a definition from the local source, offline.
-2. `module lint` renders the definition and checks the package, offline.
+1. `module generate` infers a definition from the source, without
+   contacting a cluster.
+2. `module lint` renders the definition and checks the package, without
+   contacting a cluster.
 3. `module deploy` installs the controller package on a cluster. It never
    creates the module instance.
 4. The module instance — the module custom resource — is applied separately
@@ -35,6 +37,55 @@ Each command is one separate step:
 `module mock` is off this path: it runs a status-only test controller for a
 compatible module resource. It is a stand-in for developing and
 demonstrating the contract, never the real module.
+
+## Module sources: local or remote
+
+`generate`, `lint`, `deploy`, and `validate` all name their input the same
+way. A bare path stays a literal local directory — the historical form,
+unchanged. A `generate --source` locator may also be remote:
+
+| Kind | Locator form | What happens |
+|------|--------------|--------------|
+| Local | `./chart` or `'fs:./chart'` | Read from the caller's disk |
+| Git | `'git://host/owner/repo.git?ref=<40-hex-sha>#entry/path'` | Anonymous HTTPS fetch of exactly that commit, in memory |
+| Image | `'image://quay.io/org/controller:v1#entry/path'` | Read the image's `git.url`/`git.commit` labels, then fetch that commit; the supplied image reference becomes the controller image |
+
+Quote URI locators in the shell — `#` and `?` are significant bytes.
+Rules that hold for every remote source:
+
+- **No branch or tag fallback.** The Git `?ref=` is a full commit SHA;
+  exactly that commit is fetched. Servers without exact-commit fetch
+  support and repositories that require authentication fail acquisition.
+- **Memory-only.** No working tree, no temporary files, no ambient Git
+  credentials. Registry metadata reads use the container library's
+  ordinary credential discovery (for example the local Docker
+  configuration); credentials never appear in diagnostics.
+- **Labels are claims, not proof.** Image provenance labels say where the
+  build claims the source was; no signature verification is performed.
+  Reading an image grants no ability to build or push one.
+- **Portable documents.** A definition generated from a remote source
+  records the canonical commit-qualified Git locator as its manifest path,
+  so it lints and deploys from any directory and any machine with
+  anonymous repository access.
+- **Cluster-free.** Acquisition opens Git or registry connections but
+  never contacts a cluster; `deploy` prepares its source fully before
+  connecting.
+
+The image-first flow — from a published controller image to a validated
+running module — needs no source checkout at all:
+
+```sh
+OUT="$(mktemp -d)"
+odh module generate \
+  --source 'image://quay.io/org/controller:v1.2.3' \
+  --init-container setup \
+  --related-images-file related-images.yaml \
+  --output "$OUT/module.yaml"
+odh module lint --config "$OUT/module.yaml"
+odh module deploy --config "$OUT/module.yaml" \
+  --platform-version 2.19.0 --namespace <namespace> --wait
+```
+
 
 ## Invocation
 
@@ -106,8 +157,9 @@ odh module validate --help
 ### Exit codes and the go run wrapper
 
 The binary's own contract: exit 0 success, 1 findings and runtime,
-cancellation, or timeout failures, 2 usage, invalid options, and definition
-or image-file errors.
+cancellation, timeout, or source-acquisition failures, 2 usage, invalid
+options, definition, image-file, missing source metadata, or invalid
+source-input errors.
 
 Under `go run`, a nonzero child exit normally becomes the wrapper's exit 1
 with `exit status N` on stderr — a usage error surfaces as exit 1 plus
@@ -131,14 +183,19 @@ by inspection; ask only for choices.
 ### Facts to inspect
 
 - The source: a Helm chart directory or a Kustomize tree, and whether it
-  sits at the repository root or nested.
+  sits at the repository root or nested. A remote source — a Git
+  repository URL with an exact commit, or a registry image reference —
+  replaces the local directory; the same discovery rules apply to what
+  it renders.
 - Rendered objects: exactly one CRD with a single served storage version,
   and exactly one Deployment whose main container is the unique `manager`
   or the only regular container. Init containers need an explicit
   `--init-container` name.
 - Chart values that select the controller image and the target namespace —
   the real controller image must be configured in the source before
-  generation, because generation copies it unchanged.
+  generation, because generation copies it unchanged. An image-derived
+  source is the exception: the supplied image reference is bound to the
+  controller directly.
 - Any existing related-images file and instance manifest (often under a
   `samples` or `config` directory of the module operator).
 - Prerequisite APIs the controller watches unconditionally — for example
@@ -251,9 +308,7 @@ odh module deploy \
 
 kubectl apply --filename <instance-manifest.yaml>
 
-odh module validate \
-  --config "$OUT/module.yaml" \
-  --namespace <namespace> \
+odh module validate <definition-name> \
   --timeout 120s
 ```
 
@@ -335,6 +390,7 @@ Distinguish these before reacting; each links to the detailed recipe:
 | Symptom | What it is | Where to go |
 |---------|------------|-------------|
 | `generate` fails with discovery diagnostics — missing or multiple CRDs, dual storage versions, no `manager` container, bootstrap failures mentioning `--name` | Discovery ambiguity: the source does not meet the strict single-CRD, single-Deployment contract, or needs an explicit `--name` | [generate](module/generate.md) |
+| Acquisition failure: `does not support fetching exact commits`, `requires authentication`, or a missing/label-less image | The Git server lacks exact-commit fetch support, the repository is not anonymously readable, or the image lacks the `git.url`/`git.commit` provenance labels — no branch or tag fallback exists | [generate](module/generate.md) |
 | Deploy succeeds and the controller runs, but reconciles nothing | Missing prerequisite APIs: the controller watches CRDs that are not installed | [deploy](module/deploy.md) |
 | Controller pod `ImagePullBackOff` or `ErrImagePull` | Image-pull problem: the image is not pullable by the nodes, or a private registry lacks credentials | [deploy](module/deploy.md) |
 | `deploy --wait` passed, `validate` still reports `MODULE_READY` or `MODULE_CONTRACT` findings | Rollout versus module readiness: the Deployment is ready but the module custom resource's status lags; validate keeps waiting under its `--timeout` | [validate](module/validate.md) |

@@ -73,11 +73,13 @@ func validateHeld() validateResponse {
 type validateAPI struct {
 	mu         sync.Mutex
 	discovery  []validateResponse
+	definition []validateResponse
 	module     []validateResponse
 	deployment []validateResponse
 	configMap  []validateResponse
 
 	discoveryCalls  int
+	definitionCalls int
 	moduleCalls     int
 	deploymentCalls int
 	configMapCalls  int
@@ -122,6 +124,8 @@ func (a *validateAPI) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		response = validateOK(validateAPIVersionsJSON)
 	case request.URL.Path == "/apis/"+validateModuleGroup+"/"+validateModuleVersion:
 		response = served(a.discovery, &a.discoveryCalls)
+	case request.URL.Path == validateDefinitionPath:
+		response = served(a.definition, &a.definitionCalls)
 	case request.URL.Path == "/apis/"+validateModuleGroup+"/"+validateModuleVersion+"/"+validateModulePlural+"/"+validateInstanceName:
 		response = served(a.module, &a.moduleCalls)
 	case request.URL.Path == "/apis/apps/v1/namespaces/"+validateNamespace+"/deployments/"+validateDeploymentName:
@@ -175,6 +179,15 @@ func (a *validateAPI) mutationAttempts() []string {
 	return append([]string(nil), a.mutations...)
 }
 
+// servedRequests reports every request the endpoint served, method
+// and path, in order.
+func (a *validateAPI) servedRequests() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return append([]string(nil), a.requests...)
+}
+
 // validateCLIOutcome is one real CLI execution's observable result.
 type validateCLIOutcome struct {
 	stdout   string
@@ -186,6 +199,7 @@ type validateCLIOutcome struct {
 func healthyValidateAPI() *validateAPI {
 	return &validateAPI{
 		discovery:  []validateResponse{validateOK(validateDiscoveryJSON)},
+		definition: []validateResponse{validateOK(validateLiveDefinitionJSON)},
 		module:     []validateResponse{validateOK(validateHealthyModuleJSON)},
 		deployment: []validateResponse{validateOK(validateHealthyDeploymentJSON)},
 		configMap:  []validateResponse{validateOK(validateHealthyConfigMapJSON)},
@@ -213,15 +227,17 @@ func writeValidateDefinitionContent(t *testing.T, content string) string {
 	return path
 }
 
-// startValidateCLI runs the built CLI's validate command against the
-// scripted endpoint with an explicit temporary kubeconfig, a
-// generous watchdog, and an optional hook invoked right after the
-// process starts. It never uses the ambient kubeconfig or current
-// context.
-func startValidateCLI(
+// startValidateCLIInput runs the built CLI's validate command against
+// the scripted endpoint with explicit input flags — one --source or
+// --config locator — an explicit temporary kubeconfig, a generous
+// watchdog, and an optional hook invoked right after the process
+// starts. It never uses the ambient kubeconfig or current context.
+// Namespace is never passed: the recorded deployment settings are the
+// only placement input.
+func startValidateCLIInput(
 	t *testing.T,
 	api *validateAPI,
-	definitionFile string,
+	inputFlags []string,
 	onStarted func(command *exec.Cmd),
 	flags ...string,
 ) validateCLIOutcome {
@@ -238,10 +254,10 @@ func startValidateCLI(
 
 	args := append([]string{
 		"module", "validate",
-		"--config", definitionFile,
-		"--namespace", validateNamespace,
 		"--kubeconfig", kubeconfig,
-	}, flags...)
+	}, inputFlags...)
+
+	args = append(args, flags...)
 
 	// The watchdog is the only forced kill in the suite; every
 	// scenario budget is far shorter.
@@ -282,17 +298,81 @@ func startValidateCLI(
 	}
 }
 
-// runValidateCLI executes the CLI and asserts the read-only contract:
-// no mutation method was ever attempted.
-func runValidateCLI(
+// startValidateCLIName runs the built CLI's validate command in name
+// mode against the scripted endpoint: the positional definition name
+// is the only selector, the kubeconfig context carries a namespace the
+// recorded validation must never resolve, and extraEnv is added to the
+// process environment so image-environment inputs are provably unused.
+// See startValidateCLIInput.
+func startValidateCLIName(
 	t *testing.T,
 	api *validateAPI,
-	definitionFile string,
+	name string,
+	extraEnv []string,
 	flags ...string,
 ) validateCLIOutcome {
 	t.Helper()
 
-	outcome := startValidateCLI(t, api, definitionFile, nil, flags...)
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kubeconfig,
+		[]byte(validateKubeconfigYAMLInNamespaceFor(server.URL, "context-ns-must-not-be-used")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	args := append([]string{
+		"module", "validate",
+		"--kubeconfig", kubeconfig,
+		name,
+	}, flags...)
+
+	// The watchdog is the only forced kill in the suite; every
+	// scenario budget is far shorter.
+	ctx, cancel := context.WithTimeout(context.Background(), validateWatchdog)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+
+	command := exec.CommandContext(ctx, cliBinary, args...)
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	command.Env = append(os.Environ(), extraEnv...)
+
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	exitCode := 0
+
+	if err := command.Wait(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = -1
+		}
+	}
+
+	return validateCLIOutcome{
+		stdout:   stdout.String(),
+		stderr:   stderr.String(),
+		exitCode: exitCode,
+	}
+}
+
+// runValidateCLIName executes the CLI in name mode and asserts the
+// read-only contract: no mutation method was ever attempted.
+func runValidateCLIName(
+	t *testing.T,
+	api *validateAPI,
+	name string,
+	flags ...string,
+) validateCLIOutcome {
+	t.Helper()
+
+	outcome := startValidateCLIName(t, api, name, nil, flags...)
 
 	NewWithT(t).Expect(api.mutationAttempts()).To(BeEmpty(),
 		"the validate CLI attempted cluster mutations")

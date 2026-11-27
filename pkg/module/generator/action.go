@@ -18,23 +18,13 @@ package generator
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"path/filepath"
-	"slices"
 	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
-	"github.com/lburgazzoli/odh-platform-tools/pkg/module/api"
 	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
-	"github.com/lburgazzoli/odh-platform-tools/pkg/module/generator/values"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/linter"
-	"github.com/lburgazzoli/odh-platform-tools/pkg/module/renderer"
-	utilconfig "github.com/lburgazzoli/odh-platform-tools/pkg/util/config"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/util/budget"
 )
 
 // publishFunc installs the encoded document at the destination. The
@@ -77,11 +67,14 @@ type Result struct {
 	Output string
 }
 
-// Run infers a module definition from the local source and either
+// Run infers a module definition from a local or remote source and either
 // returns its YAML for stdout or publishes it create-only. A
 // successful file result is final: cancellation after the commit
 // point does not turn it into a failure.
 func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
+	ctx, cancel := budget.Start(ctx, options.Timeout)
+	defer cancel()
+
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -90,17 +83,29 @@ func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
 		return Result{}, err
 	}
 
-	sourceDir, err := resolveSourceDir(options.SourceDir)
+	locator := options.Source
+	if options.SourceDir != "" {
+		var err error
+		locator, err = resolveSourceDir(options.SourceDir)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	resolver := options.Resolver
+	if resolver == nil {
+		resolver = source.NewResolver()
+	}
+	base, err := resolver.Resolve(ctx, locator)
 	if err != nil {
 		return Result{}, err
 	}
 
-	format, err := detectBackend(sourceDir)
+	format, err := detectBackend(base)
 	if err != nil {
 		return Result{}, err
 	}
 
-	if err := rejectKustomizeValues(format, options); err != nil {
+	if err := rejectKustomizeValues(format, options.ValuesFile, options.Values); err != nil {
 		return Result{}, err
 	}
 
@@ -135,68 +140,24 @@ func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
 			return Result{}, err
 		}
 
-		if format == toolApi.FormatHelm {
-			if err := guardChartDestination(sourceDir, output.path); err != nil {
+		if format == toolApi.FormatHelm && base.LocalPath() != "" {
+			if err := guardChartDestination(base.LocalPath(), output.path); err != nil {
 				return Result{}, err
 			}
 		}
 	}
 
-	helmValues, err := values.LoadFromPath(options.ValuesFile, options.Values)
-	if err != nil {
-		return Result{}, err
-	}
-
-	relatedImages, err := loadRelatedImageNames(options.RelatedImagesFile)
-	if err != nil {
-		return Result{}, err
-	}
-
-	discovery, err := a.bootstrap(ctx, sourceDir, format, helmValues, options.Name)
-	if err != nil {
-		if options.Name == "" {
-			err = fmt.Errorf("generation bootstrap failed, an explicit name might help: %w", err)
-		}
-
-		return Result{}, err
-	}
-
-	name := options.Name
-	if name == "" {
-		name = inferredName(discovery.moduleType.Kind)
-
-		if err := validateInferredName(name, format); err != nil {
-			return Result{}, err
-		}
-	}
-
-	// The instance name defaults to the module name, mirroring the
-	// loader's default for the published document.
-	instanceName := options.InstanceName
-	if instanceName == "" {
-		instanceName = name
-	}
-
-	resources, deployment, err := a.renderFinal(ctx, sourceDir, format, helmValues, name, discovery)
-	if err != nil {
-		return Result{}, err
-	}
-
-	selection, err := discoverController(deployment, options.InitContainer)
-	if err != nil {
-		return Result{}, err
-	}
-
-	manifestsPath := manifestPath(sourceDir, definitionDir)
-
-	definition := effectiveDefinition(
-		name, instanceName, discovery.moduleType, format, manifestsPath, helmValues, relatedImages, selection)
-
-	if err := renderer.CheckReserved(definition, resources); err != nil {
-		return Result{}, err
-	}
-
-	diagnostics, err := a.validate(definition, resources)
+	inference, err := a.Infer(ctx, Input{
+		Source:            base,
+		Resolver:          resolver,
+		DefinitionDir:     definitionDir,
+		Name:              options.Name,
+		InstanceName:      options.InstanceName,
+		InitContainer:     options.InitContainer,
+		RelatedImagesFile: options.RelatedImagesFile,
+		ValuesFile:        options.ValuesFile,
+		Values:            options.Values,
+	})
 	if err != nil {
 		return Result{}, err
 	}
@@ -205,15 +166,25 @@ func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
 		return Result{}, err
 	}
 
-	if findings := errorFindings(diagnostics); len(findings) > 0 {
+	return a.emit(ctx, inference, output)
+}
+
+// emit gates the inference's findings, encodes its minimal document,
+// and installs it at the resolved destination. It is the publication
+// tail of generation.
+func (a *Action) emit(ctx context.Context, inference *Inference, output outputPath) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	if findings := errorFindings(inference.Diagnostics); len(findings) > 0 {
 		return Result{}, moduleerrors.New(
 			moduleerrors.ErrGenerateValidation,
 			"generated definition failed validation: "+findings,
 		)
 	}
 
-	document, err := encodeDocument(minimalDocument(
-		name, instanceName, discovery.moduleType, format, manifestsPath, helmValues, relatedImages, selection))
+	document, err := encodeDocument(inference.Document())
 	if err != nil {
 		return Result{}, err
 	}
@@ -231,130 +202,6 @@ func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
 	}
 
 	return Result{YAML: document, Output: output.path}, nil
-}
-
-// bootstrap renders the discovery pass with the explicit or temporary
-// release name and infers the module identity from it.
-func (a *Action) bootstrap(
-	ctx context.Context,
-	sourceDir string,
-	format toolApi.Format,
-	helmValues map[string]apiextensionsv1.JSON,
-	name string,
-) (moduleDiscovery, error) {
-	bootstrapName := name
-	if bootstrapName == "" {
-		bootstrapName = bootstrapReleaseName
-	}
-
-	definition := renderDefinition(bootstrapName, toolApi.ModuleType{}, format, helmValues)
-
-	resources, err := a.render(ctx, definition, filepath.Join(sourceDir, syntheticDefinitionName))
-	if err != nil {
-		return moduleDiscovery{}, renderFailure("bootstrap", sourceDir, err)
-	}
-
-	if err := ctx.Err(); err != nil {
-		return moduleDiscovery{}, err
-	}
-
-	return discoverModule(resources)
-}
-
-// renderFinal renders with the final name and discovered type,
-// rechecks cardinalities and CRD identity, and returns the final
-// resources with their decoded controller Deployment.
-func (a *Action) renderFinal(
-	ctx context.Context,
-	sourceDir string,
-	format toolApi.Format,
-	helmValues map[string]apiextensionsv1.JSON,
-	name string,
-	discovery moduleDiscovery,
-) ([]unstructured.Unstructured, *appsv1.Deployment, error) {
-	definition := renderDefinition(name, discovery.moduleType, format, helmValues)
-
-	resources, err := a.render(ctx, definition, filepath.Join(sourceDir, syntheticDefinitionName))
-	if err != nil {
-		return nil, nil, renderFailure("final", sourceDir, err)
-	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-
-	deployment, err := confirmModule(resources, discovery)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return resources, deployment, nil
-}
-
-// renderFailure rewraps a native render error with a sanitized
-// stage-and-path message: native renderer messages may quote chart
-// templates or supplied values, so the raw cause stays wrapped for
-// category and cancellation identity without its text reaching
-// wrapper diagnostics. Errors that already carry a public module
-// message, such as reserved-resource findings, pass through
-// unchanged.
-func renderFailure(stage string, sourceDir string, err error) error {
-	var moduleErr *moduleerrors.ModuleError
-	if errors.As(err, &moduleErr) {
-		return err
-	}
-
-	return moduleerrors.New(
-		moduleerrors.ErrGenerateRender,
-		"the "+stage+" render of "+sourceDir+" failed; the raw renderer "+
-			"error is wrapped, not printed, because it may quote chart or "+
-			"values content",
-		moduleerrors.WithCause(err),
-	)
-}
-
-// rejectKustomizeValues fails Helm-only value options on Kustomize
-// sources before any render.
-func rejectKustomizeValues(format toolApi.Format, options Options) error {
-	if format != toolApi.FormatKustomize {
-		return nil
-	}
-
-	if options.ValuesFile != "" || len(options.Values) > 0 {
-		return moduleerrors.New(
-			moduleerrors.ErrInvalidGenerateOptions,
-			"Helm values options require a Helm chart source",
-		)
-	}
-
-	return nil
-}
-
-// loadRelatedImageNames copies the related-image names through the
-// existing permissive decoder, sorted and deduplicated. Values are
-// never resolved against the environment.
-func loadRelatedImageNames(path string) ([]string, error) {
-	if path == "" {
-		return nil, nil
-	}
-
-	var config api.RelatedImagesConfig
-	if err := utilconfig.LoadFromPath(path, &config); err != nil {
-		return nil, moduleerrors.New(
-			moduleerrors.ErrImageSource,
-			"read related images file "+path,
-			moduleerrors.WithCause(err),
-		)
-	}
-
-	names := make([]string, 0, len(config.RelatedImages))
-	for _, image := range config.RelatedImages {
-		names = append(names, image.Name)
-	}
-
-	slices.Sort(names)
-
-	return slices.Compact(names), nil
 }
 
 // errorFindings joins the error-severity diagnostic strings.

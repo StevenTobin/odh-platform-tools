@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 
@@ -18,6 +19,7 @@ import (
 	generatecli "github.com/lburgazzoli/odh-platform-tools/cmd/module/generate"
 	"github.com/lburgazzoli/odh-platform-tools/cmd/module/lint"
 	mockcli "github.com/lburgazzoli/odh-platform-tools/cmd/module/mock"
+	undeploycli "github.com/lburgazzoli/odh-platform-tools/cmd/module/undeploy"
 	validatecli "github.com/lburgazzoli/odh-platform-tools/cmd/module/validate"
 )
 
@@ -40,7 +42,8 @@ func run() int {
 		deploycli.Action,
 		mockcli.Action,
 		generatecli.Action,
-		validatecli.Action)
+		validatecli.Action,
+		undeploycli.Action)
 
 	if err := command.ExecuteContext(ctx); err != nil {
 		// The opt-in diagnostic view surfaces the raw chain, including
@@ -73,6 +76,7 @@ func NewRootCommand(
 	mockRun mockcli.Run,
 	generateRun generatecli.Run,
 	validateRun validatecli.Run,
+	undeployRun undeploycli.Run,
 ) *cobra.Command {
 	flags := genericclioptions.NewConfigFlags(true)
 
@@ -85,12 +89,25 @@ func NewRootCommand(
 		SilenceErrors: true,
 	}
 
-	flags.AddFlags(root.PersistentFlags())
+	// The standard connection flags are shared by every command.
+	// Namespace is a placement input only deploy and mock accept: it
+	// is registered on those commands alone, so validate and undeploy
+	// neither expose nor accept --namespace/-n, even before the
+	// subcommand.
+	shared := pflag.NewFlagSet("kubernetes", pflag.ContinueOnError)
+	flags.AddFlags(shared)
+
+	shared.VisitAll(func(flag *pflag.Flag) {
+		if flag.Name != "namespace" {
+			root.PersistentFlags().AddFlag(flag)
+		}
+	})
 
 	root.PersistentFlags().Bool("debug", false,
 		"on failure, print the wrapped error chain with every cause to stderr (diagnostic output; exit codes are unaffected)")
 
-	root.AddCommand(climodule.NewModuleCommand(lintRun, deployRun, mockRun, generateRun, validateRun, flags))
+	root.AddCommand(climodule.NewModuleCommand(lintRun, deployRun, mockRun,
+		generateRun, validateRun, undeployRun, flags))
 
 	return root
 }

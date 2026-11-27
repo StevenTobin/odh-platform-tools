@@ -17,32 +17,126 @@ module debug:   cause: failed to lookup object /opendatahub-feast-allow-egress: 
 module debug:     cause: an empty namespace may not be set when a resource name is provided
 ```
 
-The standard kubeconfig/context/namespace/auth flags are also inherited
-from the root command with kubectl semantics.
+The standard kubeconfig/context/auth flags are also inherited
+from the root command with kubectl semantics. `--namespace` is a
+placement input only `module deploy` and `module mock` accept: it is
+registered on those commands alone, so `module validate` and
+`module undeploy` neither expose nor accept it, in any position.
+
+## Module sources
+
+Use `module generate --source` to infer a definition from a module source.
+Sources have three forms:
+
+| Kind | Locator form | Acquired from |
+|------|--------------|---------------|
+| Filesystem | a bare local path, `fs:///absolute/path`, `fs:/absolute/path`, `fs:./relative/path`, `fs:../relative/path` | the caller's disk |
+| Git | `'git://host/owner/repo.git?ref=<commit>#entry/path'` | an HTTPS Git repository, at one exact commit |
+| Image | `'image://registry/repository:tag#entry/path'` | a container image's recorded Git provenance |
+
+Rules that hold for every source kind:
+
+- **Classification is explicit.** Only an explicit `scheme://` form —
+  or the `fs:/`, `fs:./`, and `fs:../` spellings — is a URI. Every
+  other spelling is a literal operating-system path: it is never
+  URL-parsed or unescaped, so a local name containing `%`, `#`, `?`,
+  or colons survives verbatim. A local name that *looks* like a URI is
+  selected with a `./` prefix: `./image:weird-name` is a local path.
+- **The Git `?ref=` query is mandatory** and must be a full 40-hex
+  SHA. Exactly that commit is fetched and verified — never a branch
+  head, tag, or nearest ref as a fallback. Servers that do not
+  advertise exact-commit fetches fail with an acquisition error;
+  fetching a branch or tag instead is not supported. Only anonymous
+  HTTPS is supported: a repository that requires authentication fails
+  acquisition.
+- **The `#` fragment selects an entry inside a remote tree**: a
+  repository-relative path to a directory or a file. An absent
+  fragment selects the repository root. `fs` locators take no
+  fragment — the path itself is the entry.
+- Git acquisition uses in-memory object storage. Kustomize uses its
+  native loader for nested references, which can fetch dependencies
+  outside the pinned tree. Render trusted module sources.
+- Git and registry acquisition require network access.
+
+### Image sources and Konflux labels
+
+An image source does not read manifests from the image. It reads the
+`git.url` and `git.commit` labels Konflux builds record in the image
+configuration, then acquires that Git repository at that commit — and
+uses the *supplied* image reference, exactly as spelled, as the
+controller image.
+
+- Both labels are mandatory; no other label stands in for a missing
+  one. Missing labels are a source-metadata usage failure; malformed
+  values and unreachable repositories are acquisition or input
+  failures.
+- Single-manifest images supply their own labels. Indexes — including
+  nested indexes — are traversed and every runnable variant must
+  declare the same `git.url`/`git.commit` pair; build dates and
+  architecture labels are never compared. Recognized non-runnable
+  artifact and attestation descriptors are ignored without fetching
+  their payloads.
+- The image reference is preserved unchanged: a tag stays a tag, a
+  digest stays a digest, an index stays an index. Nothing is rewritten
+  or pinned.
+- Image metadata reads use the container library's ordinary
+  credential discovery (for example the local Docker configuration)
+  and ordinary TLS verification. Credentials are never echoed in
+  diagnostics.
+- Labels are read as recorded. No signature verification is performed
+  and the labels are not evidence of source authenticity; they say
+  where the build *claims* the source was. Reading an image grants no
+  ability to build or push one, and none of these commands implies
+  any cluster permission.
+
+### Auxiliary inputs and base rules
+
+`--values-file` and `--related-images-file` name auxiliary inputs.
+Where a bare path resolves depends on the selected source:
+
+- **Remote source** (`git://` or `image://`): a bare path is
+  repository-relative, resolved inside the acquired tree. In
+  `'git://host/owner/repo.git?ref=<sha>#charts/module'`, a
+  `--values-file values-prod.yaml` resolves to
+  `charts/module/values-prod.yaml` inside that commit's tree.
+- **Local source** (bare path or `fs:` URI): a bare path stays
+  relative to the invocation's working directory — unchanged from the
+  historical local behavior.
+- **Any source**: an explicit self-contained locator — an `fs:`,
+  `git://`, or `image://` URI — is acquired on its own, regardless of
+  the selected source.
+
+### Generated documents are portable
+
+When `generate` infers a definition from a
+remote source, the saved document's manifest path is the canonical
+commit-qualified Git locator (`git://host/owner/repo.git?ref=<sha>
+#entry`), never a machine-local scratch path — no scratch definition
+is written anywhere. Reloading that document with `--config` on any
+machine re-acquires the same tree at the same commit, as long as the
+repository is reachable anonymously. A definition generated from a
+local source keeps its local relative path anchoring.
+
+If you previously passed `--source` to lint or deploy, run
+`generate --source <locator> --output module.yaml` first. Pass the
+definition's `metadata.name` to validate and undeploy.
 
 ## odh-platform-tools module lint
 
-Loads one definition, renders its manifest backend offline, validates the
-rendered objects, and writes a report to stdout. No cluster access.
+Renders and validates the controller package described by a local module
+definition. The definition can point to local manifests or a pinned Git tree.
 
 ```
-odh-platform-tools module lint --config <definition.yaml> [--output text|json]
+odh-platform-tools module lint --config <definition.yaml> [--timeout 5m] [--output text|json]
 ```
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--config` | — | Module definition file (required) |
-| `--output` | `text` | Report format: `text` or `json` |
-
-Report: status (`pass` | `findings` | `failed`), diagnostics with severity,
-and on execution failure a classified `failure` block. Error-severity
-findings exit 1 without an execution error.
+The report includes status (`pass`, `findings`, or `failed`), diagnostics,
+and a classified failure when execution fails. Error-severity findings exit 1.
 
 ## odh-platform-tools module deploy
 
-Loads one definition, renders and adapts it, publishes the definition owner
-(CRD + object), and applies the controller package through the framework
-deploy action. One-shot installer; it never creates the module CR.
+Loads a local definition, renders its manifests in the target namespace,
+and applies the controller package. Apply the module instance separately.
 
 ```
 odh-platform-tools module deploy \
@@ -53,7 +147,7 @@ odh-platform-tools module deploy \
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config` | — | Module definition file (required) |
+| `--config` | — | Local module definition file (required) |
 | `--platform-version` | — | Platform version, shared by platform config and deploy (required) |
 | `--related-images-file` | — | YAML file of related image sources (no automatic discovery) |
 | `--monitoring-namespace` | — | Injected as `MONITORING_NAMESPACE` |
@@ -68,6 +162,9 @@ Standard kubeconfig/context/namespace/auth flags are inherited from the root
 command (kubectl semantics: explicit flag, else context namespace, else
 `default`).
 
+A generated definition can carry a pinned Git manifest path. Pass a local
+`--related-images-file` at deploy time to supply image values.
+
 Report: status (`applied` | `failed`), confirmed owner identity, attempted
 and completed stages, `applyCompleted`, wait state, and classified
 `failure`. A missing owner means unconfirmed, not that no write occurred.
@@ -77,6 +174,19 @@ poll keeps observing under the `--wait-timeout` budget, and a wait that
 fails reports the budget outcome plus the most recent observation
 problem (classified summary only; `--debug` shows the raw cause). A
 problem a later clean observation superseded is not reported.
+
+### Deployment record
+
+Deploy clears the previous `status.deployment` before applying the
+payload. After payload success it records the resolved namespace,
+platform version, controller placements, and effective images, with
+a fresh attempt ID and the definition's observed generation. It writes
+the `Applied` record before optional rollout waiting.
+
+Name-based validation requires a current-generation `Applied` record.
+Redeploy after a failed apply or when the record is missing or stale.
+Writing the record requires `update` on the definition's status
+subresource. Serialize deploy and undeploy on each development cluster.
 
 ### Related-images file
 
@@ -101,18 +211,23 @@ migration.
 
 ## odh-platform-tools module generate
 
-Renders the local Helm chart or Kustomize tree at `SOURCE_DIR` offline and
-infers a minimal `PlatformModuleDefinition` from the rendered objects, then
-validates it with the same checks as `module lint` before writing anything.
-No cluster access; the inherited kubeconfig/context flags are accepted and
-ignored.
+Renders the Helm chart or Kustomize tree at `SOURCE_DIR` — or at the
+module source named by `--source` — and infers a minimal
+`PlatformModuleDefinition` from the rendered objects, then validates it
+with the same checks as `module lint` before writing anything.
+Exactly one source form is accepted: the positional directory or
+`--source`, never both. No cluster access; remote sources open Git or
+registry connections but never contact a cluster, and the inherited
+kubeconfig/context flags are accepted and ignored.
 
 ```
 odh-platform-tools module generate <SOURCE_DIR> [--output <path|stdout>] ...
+odh-platform-tools module generate --source <locator> [inference flags] [--output <path|stdout>] ...
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| `--source` | — | Module source: a local path or a git, image, or fs URI (mutually exclusive with the positional directory) |
 | `--name` | — | Module name; defaults to the lowercase CRD kind |
 | `--instance-name` | — | Module instance name; defaults to the module name |
 | `--init-container` | — | Controller init container name; required when the rendered Deployment has init containers |
@@ -120,6 +235,12 @@ odh-platform-tools module generate <SOURCE_DIR> [--output <path|stdout>] ...
 | `--values-file` | — | Helm values file; a single nonempty occurrence (Helm sources only) |
 | `--related-images-file` | — | YAML file of related image sources; only the names are copied |
 | `--output` | `stdout` | `stdout` or a file path created once with 0600 permissions |
+| `--timeout` | `5m` | Overall invocation budget, including acquisition, inference, and publication |
+
+The positional form is the historical local one: `SOURCE_DIR` is a
+literal local path, never URL-parsed. A URI-shaped local directory is
+passed through `--source` with a `./`-prefixed spelling or quoted
+carefully; see [Module sources](#module-sources).
 
 `--values-file` may be given once and must be nonempty; `--name`,
 `--instance-name`, `--init-container`, and `--output` reject explicit empty
@@ -190,13 +311,45 @@ copies only the entry names — sorted and deduplicated — into
 resolves the names the unchanged way, from the environment or a
 `--related-images-file` passed again to `module deploy`.
 
+### Source workflows
+
+The same inference runs against remote sources. Quote URI strings in the
+shell — `#` and `?` are shell- and URL-significant bytes:
+
+```sh
+# Image-first: read the registry image's Git provenance labels,
+# acquire that exact commit, and bind the supplied reference —
+# tag or digest — to the controller.
+odh-platform-tools module generate \
+  --source 'image://quay.io/org/module-controller:v2.1.0' \
+  --init-container setup \
+  --output module.yaml
+
+# Direct Git source at an exact commit, chart nested in the tree.
+odh-platform-tools module generate \
+  --source 'git://github.com/org/module.git?ref=816d5ccbd2a1f9d2f2a3b1c04e1a4ff3e0a9c72d#charts/module' \
+  --output module.yaml
+
+# The saved document's manifest path is the canonical commit-qualified
+# Git locator, so it lints and deploys from any directory and machine:
+odh-platform-tools module lint --config module.yaml
+odh-platform-tools module deploy --config module.yaml \
+  --platform-version 2.19.0
+```
+
+A definition generated from a remote source keeps no machine-local
+state: reloading it re-acquires the same commit from the same
+repository, anonymously, wherever the document travels.
+
 ### Output
 
 `--output stdout` (the default) writes the document to stdout and nothing
 else; file successes write no stdout. Relative manifest paths in the
 document are resolved against the definition file's directory, so save
 stdout in the working directory of the invocation — or adjust `path`
-afterwards — before linting or deploying.
+afterwards — before linting or deploying. Remote sources are the
+exception: their saved manifest path is the canonical commit-qualified
+Git locator, portable across directories and machines.
 
 A file path must have an existing parent directory; the file is created once
 with mode 0600 (subject to umask) and never overwritten. An existing file —
@@ -253,40 +406,30 @@ in the [mock walkthrough](mock.md).
 
 ## odh-platform-tools module validate
 
-Loads one definition and checks the running module it describes against
-the platform contract. Read-only: it never renders, applies, or mutates
-anything — a matching report is evidence about what the cluster serves,
-not a change to it. Waiting is automatic under one overall `--timeout`
-budget; there is no wait toggle.
+Validates the named live definition against its recorded deployment
+settings. Polling runs within one overall timeout. Redeploy installations
+that lack a current `Applied` record.
 
 ```
-odh-platform-tools module validate --config <definition.yaml> [--timeout 30s] [--output text|json]
+odh-platform-tools module validate <NAME> [--timeout 30s] [--output text|json]
 ```
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--config` | — | Module definition file (required) |
-| `--timeout` | `30s` | Overall validation budget — connection, discovery, and waiting included; must be positive; an earlier caller deadline shortens it |
-| `--output` | `text` | Report format: `text` or `json` |
-
-Standard kubeconfig/context/namespace/auth flags are inherited from the
-root command (kubectl semantics: explicit flag, else context namespace,
-else `default`). The namespace is resolved inside the timed action, so
-it counts against the budget.
 
 ### Required access
 
-Read-only access is enough: API discovery for the module's
-group/version, plus `get` on the module custom resource, the controller
-Deployment, and the platform ConfigMap in the resolved namespace. No
-CRD object is read and nothing is written.
+Validation needs API discovery for the module group and version, plus
+`get` on the live PlatformModuleDefinition and module instance. It reads
+the controller Deployments and platform ConfigMap in the namespaces
+listed in the deployment record.
 
 ### Checks
 
-Every invocation reports the same ten checks, each `pass`, `fail`
-(an observed defect or a not-yet-healthy state), `skipped` (a required
-input is unavailable, for example the custom resource is missing so its
-status cannot be judged), or `error` (the read itself failed).
+Each observation cycle includes four module checks, four controller
+checks per placement, and two platform checks. A check reports `pass`,
+`fail` for an observed defect, `skipped` for an unavailable input, or
+`error` for a failed read. Every expectation comes
+from the live definition's deployment record: the recorded controller
+placements decide which Deployments are checked, and the recorded
+images and related-image values are the expected ones.
 
 | ID | Requires |
 |----|----------|
@@ -294,10 +437,10 @@ status cannot be judged), or `error` (the read itself failed).
 | `MODULE_EXISTS` | The module custom resource exists and is not terminating |
 | `MODULE_CONTRACT` | The observed status is structurally valid: phase, observedGeneration, conditions, and releases have the contract's types and shapes |
 | `MODULE_READY` | Current `status.observedGeneration`, `Ready=True`, `ProvisioningSucceeded=True`, and `status.phase == Ready` |
-| `DEPLOYMENT` | The controller Deployment exists, is not terminating or scaled to zero, has a current generation, all replicas updated/ready/available, none unavailable, and no `ProgressDeadlineExceeded` |
-| `CONTROLLER_IMAGE` | The controller container runs the defined image: a literal reference must match exactly; a `{{SOURCE}}` token must have been resolved at deploy time to a nonempty image that is not the raw token |
-| `INIT_CONTAINER` | The configured init container exists and runs the controller image, or its own when the definition gives it one; skipped when the definition configures no init container |
-| `RELATED_IMAGES` | Every related image the definition declares is set as a nonempty env var on the controller container; skipped when the definition declares none |
+| `DEPLOYMENT` | Every recorded controller Deployment exists, is not terminating or scaled to zero, has a current generation, all replicas updated/ready/available, none unavailable, and no `ProgressDeadlineExceeded` |
+| `CONTROLLER_IMAGE` | Each recorded controller container runs the recorded image: a literal reference must match exactly; a `{{SOURCE}}` token must have been resolved at deploy time to a nonempty image that is not the raw token |
+| `INIT_CONTAINER` | The selected init container runs the recorded image. Passes as not applicable if the record selects no init container. |
+| `RELATED_IMAGES` | The controller environment matches every recorded related-image value. A missing or empty expected value fails. Passes as not applicable if the record declares no related images. |
 | `PLATFORM_CONFIG` | The `odh-<definition-name>-config` ConfigMap exists with a valid semantic version at `data.platformVersion` |
 | `PLATFORM_CONSUMED` | The module reports a `platform` release whose normalized version equals the ConfigMap's normalized `data.platformVersion` |
 
@@ -308,7 +451,9 @@ updates, or consumes every key.
 ### Waiting and the deadline
 
 The first observation cycle runs immediately; success requires every
-check to pass in the same cycle. Ordinary findings — a missing API,
+check to pass in the same cycle. Each cycle re-reads the live
+definition: one replaced or re-recorded mid-validation is refused as a
+changed installation rather than followed. Ordinary findings — a missing API,
 custom resource, Deployment, or ConfigMap, malformed or stale status,
 an unready or scaled-zero Deployment, a mismatched version — are retried
 each cycle until the budget expires, and the report always contains the
@@ -330,30 +475,60 @@ promptly with the partial result instead of waiting out the budget.
 
 ### Report and exit codes
 
-The JSON report has `definition`, `namespace`, overall `status`
-(`pass` | `failed`), `checks` (always an array), and on an execution
-failure a classified `failure {category, message}`. Check entries carry
-`id`, `status`, object identity fields (`group`, `version`, `kind`,
-`namespace`, `name`), and where applicable `field` and `message`; empty
-identity fields are omitted. The text report prints every check,
-including passes, skips, and the checks retained by an execution
-failure, followed by the failure line. Execution failures also print
-one summary line to stderr; observed findings stay in the report.
+The JSON report has `definition`, `namespace` (the recorded target
+namespace), overall `status` (`pass` | `failed`), `checks` (always an
+array), `installation` (the record metadata it validated against:
+definition name, UID, attemptID, recorded generation, and phase), and
+on an execution failure a classified `failure {category, message}`.
+Check entries carry `id`, `status`, object identity fields (`group`,
+`version`, `kind`, `namespace`, `name`), and where applicable `field`
+and `message`; empty identity fields are omitted. The text report
+prints every check, including passes, skips, and the checks retained
+by an execution failure, followed by the failure line. Execution
+failures also print one summary line to stderr; observed findings
+stay in the report.
 
-Exit 0 only when every check passes. Exit 1 for findings, runtime,
-timeout, or cancellation failures (categories `runtime`, `timeout`,
-`cancelled`; timeout and cancellation identities take precedence). Exit
+Exit 0 only when every check passes. Exit 1 for findings, a missing, stale, or incomplete deployment record (redeploy guidance), installation,
+runtime, timeout, or cancellation failures (categories
+`runtime`, `timeout`, `cancelled`, `installation`, `record`; timeout and cancellation identities take precedence). Exit
 2 for usage, invalid options, or definition input errors (categories
-`invalid-options`, `definition`). An expired invocation still prints
-its latest checks with the timeout failure. If writing the report
-itself fails, the invocation exits 1 preserving the action's cause.
+`invalid-options`, `definition`). An expired
+invocation still prints its latest checks with the timeout failure.
+If writing the report itself fails, the invocation exits 1 preserving
+the action's cause.
+
+## odh-platform-tools module undeploy
+
+Tears down one installation by its live definition name on a development
+cluster. Run one deploy or undeploy at a time on the cluster.
+
+```
+odh-platform-tools module undeploy <NAME> [--preserve-crds] [--dry-run] [--timeout 5m] [--output text|json]
+```
+
+Teardown resolves the exact cluster-scoped backing CRD, deletes the
+selected module instance and waits, then deletes the CRD and waits.
+Deleting the CRD removes any other instances of that API. Use
+`--preserve-crds` to keep the API. Last, the tool foreground-deletes
+the definition and waits for Kubernetes to finish garbage-collecting
+its blocking dependents.
+
+UID preconditions protect each target from deletion after replacement.
+A missing definition is a successful no-op. Retry by name after a timeout
+or incomplete teardown. `--dry-run` reads targets and reports the
+planned stages. The shared PlatformModuleDefinition API stays installed.
+
+The command needs get and delete access for the definition and the module
+instance, list access for CRDs, and get and delete access for the backing
+CRD when removing it. Reports show the direct actions and stage progress,
+including partial progress on failure.
 
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Runtime, connection, apply, wait, timeout, cancellation failures; lint error-severity findings; generation render, validation, reserved-resource, or output failures; validate findings or report failures |
-| 2 | Usage, invalid options, definition, or image-file errors |
+| 1 | Runtime, connection, apply, wait, timeout, cancellation, or source-acquisition failures; lint error-severity findings; generation render, validation, reserved-resource, or output failures; validate findings, record or installation failures, or report failures; undeploy blockers, delete failures, or wait timeouts |
+| 2 | Usage, invalid options, definition, image-file, missing source metadata, or invalid source-input errors |
 
 Cancellation (SIGINT/SIGTERM) is classified as exit 1.

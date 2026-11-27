@@ -100,7 +100,7 @@ func execute(
 ) (string, error) {
 	t.Helper()
 
-	group := NewModuleCommand(lintRun, deployRun, nil, generateRun, validateRun, getter)
+	group := NewModuleCommand(lintRun, deployRun, nil, generateRun, validateRun, nil, getter)
 
 	var stdout, stderr bytes.Buffer
 	group.SetOut(&stdout)
@@ -280,7 +280,10 @@ func TestModuleCommandRunsGenerate(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stdout).To(Equal("kind: x\n"))
 	g.Expect(generateRecorder.calls).To(Equal(1))
-	g.Expect(generateRecorder.options).To(Equal([]generator.Options{{SourceDir: "source-dir"}}))
+	g.Expect(generateRecorder.options).To(Equal([]generator.Options{{
+		SourceDir: "source-dir",
+		Timeout:   generate.DefaultTimeout,
+	}}))
 	g.Expect(lintRecorder.calls).To(Equal(0))
 	g.Expect(deployRecorder.calls).To(Equal(0))
 }
@@ -331,13 +334,13 @@ func TestModuleCommandRunsValidate(t *testing.T) {
 
 	stdout, err := execute(t.Context(), t, lintRecorder.run, deployRecorder.deploy,
 		nil, validateRecorder.validate, getter,
-		"validate", "--config", "definition.yaml", "--timeout", "15s")
+		"validate", "definition", "--timeout", "15s")
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(stdout).To(ContainSubstring("module validate definition.yaml: pass"))
+	g.Expect(stdout).To(ContainSubstring("module validate definition: pass"))
 	g.Expect(validateRecorder.calls).To(Equal(1))
 	g.Expect(validateRecorder.options).To(HaveLen(1))
-	g.Expect(validateRecorder.options[0].DefinitionFile).To(Equal("definition.yaml"))
+	g.Expect(validateRecorder.options[0].Name).To(Equal("definition"))
 	g.Expect(validateRecorder.options[0].Timeout).To(Equal(15 * time.Second))
 	g.Expect(validateRecorder.getters[0]).To(Equal(getter))
 	g.Expect(lintRecorder.calls).To(Equal(0))

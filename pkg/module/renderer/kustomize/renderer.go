@@ -3,6 +3,7 @@ package kustomize
 
 import (
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // The builtin namespace transformer is the configured one the framework uses.
@@ -45,6 +46,46 @@ func New(
 	}
 
 	native, err := kustomize.New([]kustomize.Source{entry}, nativeOptions...)
+	if err != nil {
+		return nil, fmt.Errorf("kustomize render for module %s: %w", definition.Name, err)
+	}
+
+	return native, nil
+}
+
+// NewFromFS renders the kustomization at entry within filesystem:
+// entry selects the kustomization directory inside a read-only tree,
+// empty meaning the filesystem root. Namespace and RootOnly
+// restriction semantics match New, and same-tree bases — including
+// nested local bases above the entry — keep working.
+//
+// The tree is materialized into an in-memory filesystem kustomize's
+// loader can root on. Nested references use native Kustomize loading.
+func NewFromFS(
+	definition toolApi.PlatformModuleDefinition,
+	filesystem fs.FS,
+	entry string,
+	namespace string,
+) (enginetypes.Renderer, error) {
+	memory, root, err := materializeTree(filesystem, entry)
+	if err != nil {
+		return nil, fmt.Errorf("kustomize render for module %s: %w", definition.Name, err)
+	}
+
+	entrySource := kustomize.Source{Path: root}
+
+	nativeOptions := []kustomize.RendererOption{
+		// Keep renderer-added metadata disabled for operator parity.
+		kustomize.WithContentHash(false),
+		kustomize.WithSourceAnnotations(false),
+		kustomize.WithFileSystem(memory),
+	}
+
+	if namespace != "" {
+		nativeOptions = append(nativeOptions, kustomize.WithPlugin(namespacePlugin(namespace)))
+	}
+
+	native, err := kustomize.New([]kustomize.Source{entrySource}, nativeOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("kustomize render for module %s: %w", definition.Name, err)
 	}

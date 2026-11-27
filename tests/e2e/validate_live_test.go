@@ -258,7 +258,9 @@ func (s *scenario) validateScaledZeroController(t *testing.T, instance *unstruct
 }
 
 // assertAllPass proves one invocation succeeded with every check
-// passing.
+// passing — the stable order of four module checks, four controller
+// checks per recorded placement, and two platform checks — and that
+// the report carries the recorded installation it validated against.
 func (s *scenario) assertAllPass(t *testing.T, outcome validateCLIOutcome) {
 	t.Helper()
 
@@ -269,11 +271,18 @@ func (s *scenario) assertAllPass(t *testing.T, outcome validateCLIOutcome) {
 	g.Expect(outcome.report.Status).To(Equal("pass"))
 	g.Expect(outcome.report.Namespace).To(Equal(s.runNS))
 	g.Expect(outcome.report.Failure).To(BeNil())
-	g.Expect(outcome.report.Checks).To(HaveLen(7))
+	g.Expect(outcome.report.Checks).To(HaveLen(10))
 
 	for id, check := range validateChecks(outcome.report) {
 		g.Expect(check.Status).To(Equal(validator.StatusPass), "check %s: %s", id, check.Message)
 	}
+
+	g.Expect(outcome.report.Installation).NotTo(BeNil())
+	g.Expect(outcome.report.Installation.Definition).To(Equal(s.name))
+	g.Expect(outcome.report.Installation.UID).NotTo(BeEmpty())
+	g.Expect(outcome.report.Installation.AttemptID).NotTo(BeEmpty())
+	g.Expect(outcome.report.Installation.Generation).To(BeNumerically(">", 0))
+	g.Expect(outcome.report.Installation.Phase).To(Equal("Applied"))
 }
 
 // createInstanceFromExample creates the example's module instance

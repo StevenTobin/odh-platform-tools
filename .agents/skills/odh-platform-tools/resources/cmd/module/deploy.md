@@ -13,8 +13,9 @@ defined in [the module onboarding](../module.md); read it first.
 
 ## Prerequisites and inputs
 
-- A lint-clean definition file. Generate and lint it first:
-  see [generate](generate.md) and [lint](lint.md).
+- A lint-clean definition file, or a module source to deploy directly.
+  Generate and lint first: see [generate](generate.md) and
+  [lint](lint.md).
 - Explicit user approval to write to the target cluster, and a named
   target. Never assume which cluster a kubeconfig points at: confirm
   it with the same connection flags you will pass to deploy.
@@ -70,7 +71,7 @@ Key flags:
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--config` | — | Definition file (required) |
+| `--config` | required | Local module definition file |
 | `--platform-version` | — | Platform semantic version (required) |
 | `--related-images-file` | — | YAML file of related image sources |
 | `--wait` | `false` | Wait for the controller Deployment rollout after apply |
@@ -80,6 +81,8 @@ Key flags:
 | `--monitoring-namespace` | — | Injected as `MONITORING_NAMESPACE` |
 | `--platform-type` | `OpenDataHub` | Injected as `ODH_MODULE_OPERATOR_PLATFORM_TYPE` |
 | `--output` | `text` | Report format: `text` or `json` |
+
+The saved definition can point to local manifests or a pinned Git tree.
 
 ### Related-image resolution
 

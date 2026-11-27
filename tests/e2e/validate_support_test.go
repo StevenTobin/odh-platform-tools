@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -65,10 +64,9 @@ func (s *scenario) startValidateCLI(t *testing.T, extra ...string) *validateProc
 
 	args := []string{
 		"module", "validate",
-		"--config", filepath.Join(s.root, s.definitionFile),
+		s.name,
 		"--kubeconfig", live.KubeconfigPath(),
 		"--context", live.ContextName(),
-		"--namespace", s.runNS,
 		"--output", "json",
 	}
 	args = append(args, extra...)

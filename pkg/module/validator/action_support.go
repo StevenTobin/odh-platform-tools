@@ -26,9 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/dynamic"
 
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/installation"
 )
 
 // The standard discovery client satisfies the narrow context-aware seam.
@@ -53,12 +53,7 @@ type DiscoveryFunc func(ctx context.Context, groupVersion string) (*metav1.APIRe
 // ObjectReader reads one object by explicit GVR. A missing object is
 // reported as a Kubernetes NotFound error, which is a finding, not an
 // execution failure.
-type ObjectReader func(
-	ctx context.Context,
-	gvr schema.GroupVersionResource,
-	namespace string,
-	name string,
-) (*unstructured.Unstructured, error)
+type ObjectReader = installation.ObjectReader
 
 // NewDiscoveryFunc adapts a standard discovery client to the narrow
 // discovery seam. The returned function performs only the one
@@ -66,20 +61,6 @@ type ObjectReader func(
 func NewDiscoveryFunc(client ContextDiscovery) DiscoveryFunc {
 	return func(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error) {
 		return client.ServerResourcesForGroupVersionWithContext(ctx, groupVersion)
-	}
-}
-
-// NewObjectReader adapts a standard dynamic client to the narrow reader
-// seam. The returned function performs only GET requests; an empty
-// namespace addresses a cluster-scoped object.
-func NewObjectReader(client dynamic.Interface) ObjectReader {
-	return func(
-		ctx context.Context,
-		gvr schema.GroupVersionResource,
-		namespace string,
-		name string,
-	) (*unstructured.Unstructured, error) {
-		return client.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	}
 }
 

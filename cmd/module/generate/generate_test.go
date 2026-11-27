@@ -153,6 +153,7 @@ func TestGenerateCommandForwardsOptionsAndContext(t *testing.T) {
 		ValuesFile:        "values.yaml",
 		Values:            []string{"a=b", "c=d,e"},
 		Output:            "module.yaml",
+		Timeout:           DefaultTimeout,
 	}}))
 }
 
@@ -171,6 +172,7 @@ func TestGenerateCommandDefaultsToEmptyOptions(t *testing.T) {
 	g.Expect(recorder.calls).To(Equal(1))
 	g.Expect(recorder.options).To(Equal([]generator.Options{{
 		SourceDir: "source",
+		Timeout:   DefaultTimeout,
 	}}))
 }
 

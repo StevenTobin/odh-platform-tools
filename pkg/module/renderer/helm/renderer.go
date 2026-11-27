@@ -4,6 +4,7 @@ package helm
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	jsonv2 "encoding/json/v2"
@@ -38,17 +39,40 @@ func New(
 	return native, nil
 }
 
+// NewFromFS renders the chart at entry within filesystem: entry
+// selects the chart root inside a read-only tree, empty meaning the
+// filesystem root. Release, namespace, and value semantics match New;
+// the chart loads entirely in memory — .helmignore rules, .Files,
+// and vendored subcharts included — and nothing touches the
+// operating-system disk.
+func NewFromFS(
+	definition toolApi.PlatformModuleDefinition,
+	filesystem fs.FS,
+	entry string,
+	namespace string,
+) (enginetypes.Renderer, error) {
+	native, err := helm.New(
+		[]helm.Source{helmFSSource(definition, filesystem, entry, namespace)},
+		helm.WithStrict(true),
+		helm.WithContentHash(false),
+		helm.WithSourceAnnotations(false),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("helm render for module %s: %w", definition.Name, err)
+	}
+
+	return native, nil
+}
+
 func helmSource(
 	definition toolApi.PlatformModuleDefinition,
 	definitionFile string,
 	namespace string,
 ) helm.Source {
 	var path string
-	var values map[string]apiextensionsv1.JSON
 
 	if manifests := definition.Spec.Manifests.Helm; manifests != nil {
 		path = manifests.Path
-		values = manifests.Values
 	}
 
 	source := helm.Source{
@@ -57,13 +81,47 @@ func helmSource(
 		ReleaseNamespace: namespace,
 	}
 
+	attachValues(&source, definition)
+
+	return source
+}
+
+func helmFSSource(
+	definition toolApi.PlatformModuleDefinition,
+	filesystem fs.FS,
+	entry string,
+	namespace string,
+) helm.Source {
+	chart := entry
+	if chart == "" {
+		chart = "."
+	}
+
+	source := helm.Source{
+		FS:               filesystem,
+		Chart:            chart,
+		ReleaseName:      definition.Name,
+		ReleaseNamespace: namespace,
+	}
+
+	attachValues(&source, definition)
+
+	return source
+}
+
+// attachValues wires the definition's authored literal chart values.
+func attachValues(target *helm.Source, definition toolApi.PlatformModuleDefinition) {
+	var values map[string]apiextensionsv1.JSON
+
+	if manifests := definition.Spec.Manifests.Helm; manifests != nil {
+		values = manifests.Values
+	}
+
 	if values != nil {
-		source.Values = func(context.Context) (enginetypes.Values, error) {
+		target.Values = func(context.Context) (enginetypes.Values, error) {
 			return decodeHelmValues(values)
 		}
 	}
-
-	return source
 }
 
 // A JSON null is stored as empty Raw by apiextensions.JSON.

@@ -17,6 +17,7 @@ limitations under the License.
 package generator
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,7 +27,21 @@ import (
 
 	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 )
+
+// resolveLocalSource resolves a local directory into its source form
+// through a provider-less resolver, the way Run does.
+func resolveLocalSource(t *testing.T, dir string) source.Resolved {
+	t.Helper()
+
+	resolved, err := source.NewResolver().Resolve(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("resolve source %s: %v", dir, err)
+	}
+
+	return resolved
+}
 
 // writeSource creates a source directory containing the named
 // regular marker files.
@@ -114,7 +129,7 @@ func TestDetectBackendRecognizesMarkers(t *testing.T) {
 
 			g := NewWithT(t)
 
-			format, err := detectBackend(writeSource(t, tc.marker))
+			format, err := detectBackend(resolveLocalSource(t, writeSource(t, tc.marker)))
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(format).To(Equal(tc.format))
@@ -137,7 +152,7 @@ func TestDetectBackendIgnoresNestedMarkers(t *testing.T) {
 		t.Fatalf("write nested marker: %v", err)
 	}
 
-	_, err := detectBackend(dir)
+	_, err := detectBackend(resolveLocalSource(t, dir))
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, moduleerrors.ErrInvalidDefinition)).To(BeTrue())
@@ -172,7 +187,7 @@ func TestDetectBackendRejectsAmbiguousRoots(t *testing.T) {
 				dir = writeSource(t, tc.markers...)
 			}
 
-			_, err := detectBackend(dir)
+			_, err := detectBackend(resolveLocalSource(t, dir))
 
 			g.Expect(err).To(HaveOccurred())
 			g.Expect(errors.Is(err, moduleerrors.ErrInvalidDefinition)).To(BeTrue())

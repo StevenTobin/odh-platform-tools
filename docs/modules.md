@@ -5,8 +5,10 @@ A module is described by one `PlatformModuleDefinition`
 manifest source (Helm chart or Kustomize tree). The bundled packages
 install controllers for `HelmModule` and `KustomizeModule`. Each instance
 manifest sits beside the package and is applied separately after deploy,
-then `module validate` checks the running module against the platform
-contract. [Run the bundled examples](mock.md)
+then `module validate <name>` checks the running module against the
+platform contract using the settings the deploy recorded, and
+`module undeploy <name>` tears the installation down.
+[Run the bundled examples](mock.md)
 
 ## Skeleton
 
@@ -47,7 +49,7 @@ directory in both backends.
 
 ## Generating a definition
 
-`module generate` infers this file from an existing chart or Kustomize tree
+`module generate` infers this file from a chart or Kustomize tree
 instead of writing it by hand, then the normal lint and deploy workflow
 applies unchanged:
 
@@ -61,6 +63,21 @@ odh-platform-tools module lint --config examples/helm/generated.yaml
 odh-platform-tools module generate examples/kustomize \
   --output examples/kustomize/generated.yaml
 odh-platform-tools module lint --config examples/kustomize/generated.yaml
+```
+
+The source may also be remote — a registry image's Git provenance or a
+Git repository at an exact commit; see
+[CLI reference: module sources](cli.md#module-sources). A definition
+generated from a remote source records the canonical commit-qualified
+Git locator as its manifest path, so it reloads on any machine with
+anonymous access to the repository:
+
+```sh
+odh-platform-tools module generate \
+  --source 'image://quay.io/org/module-controller:v2.1.0' \
+  --init-container setup \
+  --output module.yaml
+odh-platform-tools module lint --config module.yaml
 ```
 
 Both invocations produce a definition whose `manifests` path resolves
@@ -98,6 +115,16 @@ file.
 | `spec.controller.deployment.container.image` | Literal or whole `{{VARIABLE}}` token; must resolve at deploy |
 | `spec.controller.deployment.initContainer` | Required name; optional `image` (literal or whole `{{VARIABLE}}`); empty uses the main image |
 
+## Recorded deployment status
+
+`module deploy` records the completed deployment settings in
+`status.deployment`, including generation, controller placements, and
+effective images. `module validate <name>` reads those settings.
+`module undeploy <name>` uses the spec of the live definition, so it also
+works for definitions created before deployment records. See the
+[CLI reference](cli.md#deployment-record) for the field semantics and
+the status-write permission.
+
 ## Loading rules
 
 - The file must contain exactly one document.
@@ -105,10 +132,16 @@ file.
   mapped fields and duplicate keys fail.
 - Placement defaults (`instance.name`, container `name`) are applied by the
   loader after decode.
+- A `manifests` path that is a commit-qualified `git://` locator is
+  acquired anonymously at that exact commit; every other path resolves
+  against the definition file's directory.
 - `module lint` validates offline; `module deploy` renders, injects images
-  and platform config, and installs the controller package; after the
-  instance is created separately, `module validate` checks the running
-  module read-only with automatic waiting.
+  and platform config, installs the controller package, and records the
+  resolved deployment settings in the live definition's
+  `status.deployment` — never in the authored `spec`; after the
+  instance is created separately, `module validate <name>` checks the
+  running module read-only with automatic waiting, and
+  `module undeploy <name>` removes the installation.
 
 ## Checks (lint)
 

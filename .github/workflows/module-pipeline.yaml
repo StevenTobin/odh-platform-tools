@@ -217,9 +217,7 @@ jobs:
         run: |
           # --timeout raises the overall validation budget for a cold
           # CI cluster; the default is 30s.
-          $ODH_CLI module validate \
-            --config "$CONFIG" \
-            --namespace "$NAMESPACE" \
+          $ODH_CLI module validate data \
             --timeout 120s
 
       - name: Delete the Kind cluster

@@ -66,23 +66,23 @@ kubectl --kubeconfig "$kubeconfig" --context "$context" apply -f examples/helm/i
 kubectl --kubeconfig "$kubeconfig" --context "$context" apply -f examples/kustomize/instance.yaml
 ```
 
-Validate both running modules read-only. Each invocation waits under its
-overall `--timeout` until every check passes in one observation cycle and
+Validate both running modules read-only, by definition name: the
+deploy recorded each module's placement settings on its live
+definition, and validation reads that record alone — no local paths,
+environment, or namespace. Each invocation waits under its overall
+`--timeout` until every check passes in one observation cycle and
 exits 0 only then; the report names each check and, on findings, the
 field that failed. The commands reuse the walkthrough's explicit
 connection variables and require the instances to have been applied
-separately, as above. [Validate flags and checks](cli.md#odh-platform-tools-module-validate)
+separately, as above.
+[Validate flags and checks](cli.md#odh-platform-tools-module-validate)
 
 ```sh
-go run ./cmd module validate \
-  --config examples/helm/chart/module.yaml \
-  --kubeconfig "$kubeconfig" --context "$context" \
-  --namespace "$helm_namespace"
+go run ./cmd module validate helm-module \
+  --kubeconfig "$kubeconfig" --context "$context"
 
-go run ./cmd module validate \
-  --config examples/kustomize/module.yaml \
-  --kubeconfig "$kubeconfig" --context "$context" \
-  --namespace "$kustomize_namespace"
+go run ./cmd module validate kustomize-module \
+  --kubeconfig "$kubeconfig" --context "$context"
 ```
 
 The controls below are visible to `module validate`: while the
@@ -122,6 +122,17 @@ and version. Their ServiceAccounts can read and watch the selected
 module resources and the platform ConfigMap, write module status, and
 record reconciliation errors as Kubernetes events. The module CRs are
 cluster-scoped.
+
+To remove one module installation without deleting the demo cluster,
+undeploy it by definition name. Undeploy deletes the module CR, then
+the backing CRD, then foreground-deletes the definition so Kubernetes
+removes the controller payload it owns. Use `--preserve-crds` to keep
+the backing API.
+
+```sh
+go run ./cmd module undeploy helm-module \
+  --kubeconfig "$kubeconfig" --context "$context"
+```
 
 After trying both examples, remove the demo cluster and the temporary
 kubeconfig.

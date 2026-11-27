@@ -1,32 +1,105 @@
 # odh-platform-tools
 
 Tools for OpenDataHub platform modules. `module generate` infers a
-`PlatformModuleDefinition` from local Helm or Kustomize manifests.
-`module lint` validates a rendered module package offline. `module deploy`
-installs the controller package in one pass and can wait for its Deployment
-rollout. `module validate` checks a running module against the platform
-contract, read-only, with automatic waiting. `module mock` runs a status-only
-controller for testing the module contract.
+`PlatformModuleDefinition` from local Helm or Kustomize manifests — or
+from a remote module source: a registry image's Git provenance or a Git
+repository at an exact commit. `module lint` validates a rendered module
+package offline. `module deploy` installs the controller package in one
+pass, persists the resolved deployment settings on the live definition,
+and can wait for its Deployment rollout. `module validate` checks a
+running module against the platform contract by its definition name,
+read-only, using the recorded settings alone. `module undeploy` tears
+one installation down by name. `module mock` runs
+a status-only controller for testing the module contract.
 
-## Quickstart
+## Examples
 
-Lint the Helm package from the repository root.
+### Generate and lint local packages
+
+Run these commands from the repository root. Generation creates a fresh
+definition for each package.
 
 ```sh
-go run ./cmd module lint --config examples/helm/chart/module.yaml
+out=$(mktemp -d)
+
+go run github.com/lburgazzoli/odh-platform-tools/cmd module generate examples/helm/chart \
+  --output "$out/helm.yaml"
+go run github.com/lburgazzoli/odh-platform-tools/cmd module lint \
+  --config "$out/helm.yaml"
+
+go run github.com/lburgazzoli/odh-platform-tools/cmd module generate examples/kustomize \
+  --output "$out/kustomize.yaml"
+go run github.com/lburgazzoli/odh-platform-tools/cmd module lint \
+  --config "$out/kustomize.yaml"
 ```
 
-Generate a definition for the same package, then lint it.
+Both examples run a mock controller. [Deploy the mock modules in Kind](docs/mock.md)
+
+### Validate Feast from a published image
+
+This example uses the pinned linux/amd64 Feast module operator image from a
+successful OpenShift validation. Generation reads the image's Git provenance
+and writes a definition pointing to the exact chart commit.
 
 ```sh
-go run ./cmd module generate examples/helm/chart --output examples/helm/generated.yaml
-go run ./cmd module lint --config examples/helm/generated.yaml
+out=$(mktemp -d)
+namespace=opendatahub-feast-system
+image=quay.io/opendatahub/odh-feast-module-operator@sha256:1a8cf7fa3300d1a052f619b81ccb68c18b9f3a850c7024cd76cab195aadca61e
+
+cat > "$out/related-images.yaml" <<'YAML'
+relatedImages:
+  - name: RELATED_IMAGE_ODH_FEAST_OPERATOR_IMAGE
+    value: quay.io/opendatahub/feast-operator@sha256:0d821aeaadcd326c1320fa4f81ab8a4b05706dac9bac9c6f03dd4098fe22f4a6
+  - name: RELATED_IMAGE_ODH_FEATURE_SERVER_IMAGE
+    value: quay.io/opendatahub/feature-server@sha256:98672911c37cad76859d38c5ec3c8c26f62147bccaea33f2b4dfb7c50b2f0d40
+YAML
+
+go run github.com/lburgazzoli/odh-platform-tools/cmd module generate \
+  --source "image://${image}#config/chart" \
+  --name data \
+  --instance-name default-feastoperator \
+  --init-container copy-manifests \
+  --values "namespace=$namespace" \
+  --related-images-file "fs:$out/related-images.yaml" \
+  --output "$out/feast.yaml"
+go run github.com/lburgazzoli/odh-platform-tools/cmd module lint \
+  --config "$out/feast.yaml"
 ```
 
-The Helm and Kustomize examples both run the mock controller from the
-tools image. Build and load the image, deploy the packages, and apply
-their module instances separately. The walkthrough also exercises the
-condition and platform version controls. [Run the examples](docs/mock.md)
+The current cluster context should point to an amd64 test cluster with the
+ServiceMonitor API. Create the Feast namespace once, then deploy the controller
+and apply the instance from the same source commit.
+
+```sh
+kubectl create namespace "$namespace"
+
+go run github.com/lburgazzoli/odh-platform-tools/cmd module deploy \
+  --namespace "$namespace" \
+  --config "$out/feast.yaml" \
+  --related-images-file "$out/related-images.yaml" \
+  --platform-version 3.5.0 \
+  --wait \
+  --wait-timeout 3m
+
+kubectl apply \
+  -f https://raw.githubusercontent.com/opendatahub-io/feast-module-operator/6d0f658ace9970a1544da5a87de80bec62f6a7bc/config/samples/components_v1alpha1_feastoperator.yaml
+
+go run github.com/lburgazzoli/odh-platform-tools/cmd module validate data \
+  --timeout 3m \
+  --output json
+```
+
+### Preview and uninstall Feast
+
+```sh
+go run github.com/lburgazzoli/odh-platform-tools/cmd module undeploy data \
+  --dry-run
+go run github.com/lburgazzoli/odh-platform-tools/cmd module undeploy data
+```
+
+The uninstall removes the instance, the backing FeastOperator CRD, and the
+definition with its owned resources. Add `--preserve-crds` to keep the backing
+API.
 
 ## Build
 

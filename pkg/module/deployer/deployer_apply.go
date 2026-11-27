@@ -18,12 +18,9 @@ package deployer
 
 import (
 	"context"
-
-	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 )
 
-// Apply runs Load, Render, Deploy, and the requested Wait under Options.Timeout.
-// It requires a fresh deployer and reports confirmed state after a failure.
+// Apply loads, renders, and installs one module under Options.Timeout.
 func (r *Deployer) Apply(ctx context.Context) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -33,31 +30,29 @@ func (r *Deployer) Apply(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 
-	if r.stage != stageNew {
-		return Result{}, moduleerrors.New(
-			moduleerrors.ErrStageSequence,
-			"invalid deployer stage sequence: Apply requires a fresh deployer",
-		)
-	}
+	invocation := *r
+	return invocation.apply(ctx)
+}
 
+func (r *Deployer) apply(ctx context.Context) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.options.Timeout)
 	defer cancel()
 
-	if err := r.Load(ctx); err != nil {
+	if err := r.load(ctx); err != nil {
 		return r.report(StageLoad, err)
 	}
 
-	if err := r.Render(ctx); err != nil {
+	if err := r.render(ctx); err != nil {
 		return r.report(StageRender, err)
 	}
 
-	if err := r.Deploy(ctx); err != nil {
+	if err := r.deploy(ctx); err != nil {
 		return r.report(StageDeploy, err)
 	}
 
 	// A wait failure retains the completed deployment in the result.
 	if r.options.Wait {
-		if err := r.Wait(ctx); err != nil {
+		if err := r.waitForRollout(ctx); err != nil {
 			return r.reportCompleted(StageDeploy, StageDeploy, err)
 		}
 	}

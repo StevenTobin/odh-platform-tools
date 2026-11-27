@@ -14,6 +14,8 @@ import (
 	deployer "github.com/lburgazzoli/odh-platform-tools/pkg/module/deployer"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/deployer/cluster"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source/git"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/util/exit"
 )
 
@@ -38,8 +40,10 @@ type Run func(
 	options deployer.Options,
 ) (deployer.Result, error)
 
-// Action validates settings, connects using the standard getter, and runs a
-// fresh deployer. The timeout includes connection setup.
+// Action validates settings, prepares the effective input, connects
+// using the standard getter, and runs a fresh deployer. The overall
+// timeout covers preparation and connection setup too: one budget,
+// no fresh one after preparation.
 func Action(
 	ctx context.Context,
 	getter genericclioptions.RESTClientGetter,
@@ -55,6 +59,10 @@ func Action(
 
 	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
 	defer cancel()
+
+	if options.SourceResolver == nil {
+		options.SourceResolver = source.NewResolver(source.WithGitTree(git.TreeFunc()))
+	}
 
 	connection, err := cluster.Connect(ctx, getter)
 	if err != nil {
@@ -82,6 +90,8 @@ const (
 	FailureInvalidOptions = "invalid-options"
 	FailureDefinition     = "definition"
 	FailureImageFile      = "image-file"
+	FailureSourceInput    = "source-input"
+	FailureSourceAccess   = "source-access"
 	FailureRuntime        = "runtime"
 )
 
@@ -96,6 +106,11 @@ func classify(err error) (string, int) {
 		return FailureInvalidOptions, ExitUsage
 	case errors.Is(err, moduleerrors.ErrInvalidDefinition):
 		return FailureDefinition, ExitUsage
+	case errors.Is(err, moduleerrors.ErrInvalidSourceInput),
+		errors.Is(err, moduleerrors.ErrSourceMetadataMissing):
+		return FailureSourceInput, ExitUsage
+	case errors.Is(err, moduleerrors.ErrSourceAcquisition):
+		return FailureSourceAccess, ExitFailure
 	case errors.Is(err, moduleerrors.ErrImageSource):
 		return FailureImageFile, ExitUsage
 	default:
@@ -127,19 +142,9 @@ func NewDeployCommand(action Run, getter genericclioptions.RESTClientGetter) *co
 	}
 
 	command := &cobra.Command{
-		Use:   "deploy",
-		Short: "Install one module definition and its controller package",
-		Long: "Loads one PlatformModuleDefinition, renders its selected " +
-			"manifest backend, publishes the definition owner, and applies " +
-			"the rendered controller package through the framework deploy " +
-			"action into the namespace resolved from the standard " +
-			"--namespace flag with kubectl semantics: the explicit flag, " +
-			"else the kubeconfig context's namespace, else default. " +
-			"Exits 0 on success, 1 on runtime, connection, apply, wait, " +
-			"timeout, or cancellation failures, and 2 on usage, local " +
-			"definition, or image-file errors. The standard " +
-			"kubeconfig/context/namespace/auth flags are inherited from the " +
-			"root command.",
+		Use:           "deploy",
+		Short:         "Install one module definition and its controller package",
+		Long:          "Render a local module definition in the target namespace and apply its controller package.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -150,7 +155,7 @@ func NewDeployCommand(action Run, getter genericclioptions.RESTClientGetter) *co
 
 	flags := command.Flags()
 	flags.StringVar(&options.config, "config", "",
-		"module definition file (required)")
+		"local module definition file (required)")
 	flags.StringVar(&options.platformVersion, "platform-version", "",
 		"platform version, parsed once and shared by the platform config and deploy (required)")
 	flags.StringVar(&options.relatedImagesFile, "related-images-file", "",
@@ -162,7 +167,7 @@ func NewDeployCommand(action Run, getter genericclioptions.RESTClientGetter) *co
 	flags.StringVar(&options.fieldManager, "field-manager", deployer.DefaultFieldManager,
 		"server-side-apply field manager for the definition and ordinary payload writes; a nonempty Kubernetes label value of at most 63 characters")
 	flags.DurationVar(&options.timeout, "timeout", DefaultTimeout,
-		"overall invocation budget; a longer --wait-timeout is capped by the remaining overall time (first deadline wins)")
+		"overall invocation budget covering input preparation, connection, and the deploy; a longer --wait-timeout is capped by the remaining overall time (first deadline wins)")
 	flags.BoolVar(&options.wait, "wait", false,
 		"wait for the module controller Deployment rollout after the apply")
 	flags.DurationVar(&options.waitTimeout, "wait-timeout", DefaultWaitTimeout,
@@ -170,11 +175,9 @@ func NewDeployCommand(action Run, getter genericclioptions.RESTClientGetter) *co
 	flags.Var(&options.format, "output",
 		"report format: text or json (default text)")
 
-	for _, required := range []string{"config", "platform-version"} {
-		if err := command.MarkFlagRequired(required); err != nil {
-			// Registration-time failure only: the flag was just added.
-			panic(err)
-		}
+	if err := command.MarkFlagRequired("platform-version"); err != nil {
+		// Registration-time failure only: the flag was just added.
+		panic(err)
 	}
 
 	return command
@@ -185,6 +188,11 @@ func (o deployOptions) execute(
 	action Run,
 	getter genericclioptions.RESTClientGetter,
 ) error {
+	identity := o.config
+	if source.IsURI(o.config) {
+		identity = source.SafeDisplay(o.config)
+	}
+
 	var result deployer.Result
 
 	var err error
@@ -195,24 +203,12 @@ func (o deployOptions) execute(
 			moduleerrors.ErrInvalidDeployOptions,
 			"invalid deploy options: FieldManager must not be empty",
 		)
+	} else if o.config == "" || source.IsURI(o.config) {
+		err = moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "--config requires a local definition file")
+	} else if namespace, namespaceErr := cluster.ResolveNamespace(getter); namespaceErr != nil {
+		err = namespaceErr
 	} else {
-		var namespace string
-
-		namespace, err = cluster.ResolveNamespace(getter)
-		if err == nil {
-			result, err = action(command.Context(), getter, deployer.Options{
-				DefinitionFile:      o.config,
-				RelatedImagesFile:   o.relatedImagesFile,
-				Namespace:           namespace,
-				MonitoringNamespace: o.monitoringNamespace,
-				PlatformType:        o.platformType,
-				PlatformVersion:     o.platformVersion,
-				FieldManager:        o.fieldManager,
-				Timeout:             o.timeout,
-				Wait:                o.wait,
-				WaitTimeout:         o.waitTimeout,
-			})
-		}
+		result, err = action(command.Context(), getter, o.deployerOptions(namespace))
 	}
 
 	category, code := classify(err)
@@ -222,7 +218,7 @@ func (o deployOptions) execute(
 		failure = &Failure{Category: category, Message: err.Error()}
 	}
 
-	report := newReport(o.config, result, failure)
+	report := newReport(identity, result, failure)
 
 	// Preserve the action error if writing its report also fails.
 	if writeErr := writeReport(command.OutOrStdout(), o.format.String(), report); writeErr != nil {
@@ -235,7 +231,7 @@ func (o deployOptions) execute(
 	// Execution failures are also summarized on stderr.
 	if failure != nil {
 		if _, writeErr := fmt.Fprintf(command.ErrOrStderr(), "module deploy %s: %s: %s\n",
-			o.config, category, err); writeErr != nil {
+			identity, category, err); writeErr != nil {
 			return &exit.Error{
 				Code: ExitFailure,
 				Err:  errors.Join(err, fmt.Errorf("write failure summary: %w", writeErr)),
@@ -248,4 +244,19 @@ func (o deployOptions) execute(
 	}
 
 	return &exit.Error{Code: code, Err: err}
+}
+
+func (o deployOptions) deployerOptions(namespace string) deployer.Options {
+	return deployer.Options{
+		DefinitionFile:      o.config,
+		RelatedImagesFile:   o.relatedImagesFile,
+		Namespace:           namespace,
+		MonitoringNamespace: o.monitoringNamespace,
+		PlatformType:        o.platformType,
+		PlatformVersion:     o.platformVersion,
+		FieldManager:        o.fieldManager,
+		Timeout:             o.timeout,
+		Wait:                o.wait,
+		WaitTimeout:         o.waitTimeout,
+	}
 }

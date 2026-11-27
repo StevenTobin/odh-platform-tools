@@ -77,6 +77,15 @@ const (
 	preparePayloadConfigMapWrite  = "Kind=ConfigMap run-namespace/odh-synthetic-config"
 )
 
+// prepareStatusWrite is one captured definition status write: its
+// timeline position, the phase it published, and the attempt it
+// carries.
+type prepareStatusWrite struct {
+	sequence  int
+	phase     string
+	attemptID string
+}
+
 // waitFrame is one scripted GET reaction: either an error, or a live
 // object map returned as the observation. The last frame of a
 // sequence repeats.
@@ -102,8 +111,10 @@ type waitFrame struct {
 // a scripted frame. The residual caveat: a pre-apply lookup of an
 // already-applied scripted object — a re-deploy — would consume that
 // object's next frame; no current scenario re-deploys with scripted
-// frames. Fake-client results exercise the request sequence and
-// identity rules, not real SSA admission semantics.
+// frames. Definition status writes are recorded on the same timeline
+// as applies, with an injectable hook. Fake-client results exercise
+// the request sequence and identity rules, not real SSA admission
+// semantics.
 type prepareCluster struct {
 	client crclient.Client
 
@@ -119,6 +130,20 @@ type prepareCluster struct {
 	// applyOptions captures each recorded apply's effective field
 	// manager and force flag, in order, before delegation.
 	applyOptions []prepareApplyOption
+
+	// timeline records every remote write in order — applies and
+	// definition status writes — as "apply:<identity>" and
+	// "status:<phase>" entries.
+	timeline []string
+
+	// statusWrites captures every definition status write with its
+	// timeline position.
+	statusWrites []prepareStatusWrite
+
+	// statusHook, when set, runs before one definition status write
+	// delegates; write is the zero-based status-write index. A
+	// returned error is injected instead of delegation.
+	statusHook func(write int, definition *toolApi.PlatformModuleDefinition) error
 
 	// frames maps one full object identity to its scripted
 	// observation sequence for unstructured lookups.
@@ -183,8 +208,12 @@ func newPrepareCluster(t *testing.T) *prepareCluster {
 	// apply response — which shares the unstructured the framework
 	// helper converts back into the typed object — and into the
 	// stored copy, so re-applies and read-backs keep one identity.
-	// SSA requests stay UID-free, as real ones must.
+	// SSA requests stay UID-free, as real ones must. An already stored
+	// object keeps its resource version and generation — a real apply
+	// response echoes them — and a newly created one receives
+	// generation 1, as a real server assigns.
 	assign := func(
+		ctx context.Context,
 		c crclient.WithWatch,
 		obj runtime.ApplyConfiguration,
 		id string,
@@ -200,6 +229,28 @@ func newPrepareCluster(t *testing.T) *prepareCluster {
 			merged.Object["metadata"] = metadata
 		}
 		metadata["uid"] = prepareServerUID(id)
+
+		current := &unstructured.Unstructured{}
+		current.SetGroupVersionKind(merged.GroupVersionKind())
+		if err := c.Get(ctx, crclient.ObjectKey{
+			Namespace: merged.GetNamespace(),
+			Name:      merged.GetName(),
+		}, current); err == nil {
+			metadata["resourceVersion"] = current.GetResourceVersion()
+			// The delegated apply already stored the object, so the
+			// lookup succeeds even on creation; a stored generation
+			// is echoed, and the fake's absent one is stamped as a
+			// real server assigns on create.
+			if generation := current.GetGeneration(); generation > 0 {
+				metadata["generation"] = generation
+			} else {
+				metadata["generation"] = int64(1)
+			}
+		} else if apierrors.IsNotFound(err) {
+			metadata["generation"] = int64(1)
+		} else {
+			t.Fatal(err)
+		}
 
 		encoded, err := json.Marshal(merged.Object)
 		if err != nil {
@@ -245,6 +296,7 @@ func newPrepareCluster(t *testing.T) *prepareCluster {
 			fixture.applies = append(fixture.applies, id)
 			fixture.requests = append(fixture.requests, request)
 			fixture.applyCtxs = append(fixture.applyCtxs, ctx)
+			fixture.timeline = append(fixture.timeline, "apply:"+id)
 
 			// The effective request options are captured before
 			// delegation: the field manager and force flag the
@@ -296,13 +348,46 @@ func newPrepareCluster(t *testing.T) *prepareCluster {
 				merged.Object["status"] = crdStatus
 			}
 
-			assign(c, obj, id, merged)
+			assign(ctx, c, obj, id, merged)
 
 			if fixture.applyHook != nil {
 				fixture.applyHook(ctx, id)
 			}
 
 			return nil
+		},
+		SubResourceUpdate: func(
+			ctx context.Context,
+			c crclient.Client,
+			subResourceName string,
+			obj crclient.Object,
+			opts ...crclient.SubResourceUpdateOption,
+		) error {
+			// Only the definition's deployment-record writes are
+			// recorded and injectable; the fixture's own CRD status
+			// maintenance bypasses the interceptor entirely.
+			definition, isDefinition := obj.(*toolApi.PlatformModuleDefinition)
+			if !isDefinition || subResourceName != "status" {
+				return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+			}
+
+			write := len(fixture.statusWrites)
+			if fixture.statusHook != nil {
+				if err := fixture.statusHook(write, definition); err != nil {
+					return err
+				}
+			}
+
+			record := prepareStatusWrite{sequence: len(fixture.timeline)}
+			if deployment := definition.Status.Deployment; deployment != nil {
+				record.phase = string(deployment.Phase)
+				record.attemptID = deployment.AttemptID
+			}
+
+			fixture.statusWrites = append(fixture.statusWrites, record)
+			fixture.timeline = append(fixture.timeline, "status:"+record.phase)
+
+			return c.SubResource(subResourceName).Update(ctx, obj, opts...)
 		},
 		Get: func(
 			ctx context.Context,
@@ -357,6 +442,7 @@ func newPrepareCluster(t *testing.T) *prepareCluster {
 
 	fixture.client = fake.NewClientBuilder().
 		WithScheme(scheme).
+		WithStatusSubresource(&toolApi.PlatformModuleDefinition{}).
 		WithInterceptorFuncs(funcs).
 		Build()
 

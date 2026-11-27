@@ -30,78 +30,11 @@ import (
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 )
 
-// TestOptionsValidate checks the invocation-settings boundary: the
-// namespace may stay unresolved, and failures carry the invalid-options
-// category, not the definition category.
 func TestOptionsValidate(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		options Options
-		invalid bool
-	}{
-		{
-			name: "valid with unresolved namespace",
-			options: Options{
-				DefinitionFile: "definition.yaml",
-				Timeout:        DefaultTimeout,
-			},
-		},
-		{
-			name: "valid with resolved namespace",
-			options: Options{
-				DefinitionFile: "definition.yaml",
-				Namespace:      "opendatahub",
-				Timeout:        time.Second,
-			},
-		},
-		{
-			name: "blank definition file",
-			options: Options{
-				DefinitionFile: "  ",
-				Timeout:        time.Second,
-			},
-			invalid: true,
-		},
-		{
-			name: "zero timeout",
-			options: Options{
-				DefinitionFile: "definition.yaml",
-			},
-			invalid: true,
-		},
-		{
-			name: "negative timeout",
-			options: Options{
-				DefinitionFile: "definition.yaml",
-				Timeout:        -time.Second,
-			},
-			invalid: true,
-		},
-	}
-
-	for i := range tests {
-		test := tests[i]
-
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			g := NewWithT(t)
-
-			err := test.options.Validate()
-
-			if test.invalid {
-				g.Expect(err).To(HaveOccurred())
-				g.Expect(errors.Is(err, moduleerrors.ErrInvalidValidateOptions)).To(BeTrue())
-				g.Expect(errors.Is(err, moduleerrors.ErrInvalidDefinition)).To(BeFalse())
-
-				return
-			}
-
-			g.Expect(err).NotTo(HaveOccurred())
-		})
-	}
+	g := NewWithT(t)
+	g.Expect((Options{Name: "mock", Timeout: time.Second}).Validate()).To(Succeed())
+	g.Expect((Options{Timeout: time.Second}).Validate()).To(HaveOccurred())
+	g.Expect((Options{Name: "mock"}).Validate()).To(HaveOccurred())
 }
 
 // TestSelectorsFromDefinition checks selector derivation from a loaded,
@@ -142,13 +75,6 @@ func TestSelectorsFromDefinition(t *testing.T) {
 		ModuleName:     "mock-instance",
 		DeploymentName: "mock-controller",
 		ConfigMapName:  "odh-mock-config",
-		Controller: ControllerExpectations{
-			ContainerName:      "controller",
-			ContainerImage:     "{{RELATED_IMAGE_CONTROLLER}}",
-			InitContainerName:  "copy-manifests",
-			InitContainerImage: "registry.example.com/mock/init:latest",
-			RelatedImages:      []string{"RELATED_IMAGE_CONTROLLER", "RELATED_IMAGE_OPERAND"},
-		},
 	}))
 
 	fallback := v1alpha1.PlatformModuleDefinition{}
@@ -166,12 +92,6 @@ func TestSelectorsFromDefinition(t *testing.T) {
 
 	g.Expect(SelectorsFromDefinition(fallback).ModuleName).To(Equal("mock"))
 	g.Expect(SelectorsFromDefinition(fallback).DeploymentName).To(Equal("mock"))
-	// The controller container name falls back to the same default the
-	// loader applies, and no init container or related images are
-	// configured.
-	g.Expect(SelectorsFromDefinition(fallback).Controller).To(Equal(ControllerExpectations{
-		ContainerName: v1alpha1.DefaultMainContainerName,
-	}))
 }
 
 // TestValidateSelectors checks local selector validation before any

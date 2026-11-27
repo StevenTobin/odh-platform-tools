@@ -19,6 +19,7 @@ package renderer
 import (
 	enginetypes "github.com/k8s-manifest-kit/engine/pkg/types"
 
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/util/option"
 )
 
@@ -30,13 +31,27 @@ type RenderOptions struct {
 
 	// PostRenderers run after apply ordering, in the supplied order.
 	PostRenderers []enginetypes.PostRenderer
+
+	// SourceBase is the resolved input the definition was read from.
+	// When set, authored manifest paths resolve against that input
+	// instead of the definition file's native directory; without it,
+	// rendering keeps its local-path semantics.
+	SourceBase source.Resolved
+
+	// SourceResolver acquires self-contained manifest locators and
+	// resolves paths inside remote bases. When nil, a provider-less
+	// resolver stands in: in-tree resolution keeps working and remote
+	// acquisition fails closed.
+	SourceResolver *source.Resolver
 }
 
 // ApplyTo replaces the options and clones the processor slice.
 func (opts RenderOptions) ApplyTo(target *RenderOptions) {
 	preset := RenderOptions{
-		Namespace:     opts.Namespace,
-		PostRenderers: make([]enginetypes.PostRenderer, len(opts.PostRenderers)),
+		Namespace:      opts.Namespace,
+		PostRenderers:  make([]enginetypes.PostRenderer, len(opts.PostRenderers)),
+		SourceBase:     opts.SourceBase,
+		SourceResolver: opts.SourceResolver,
 	}
 	copy(preset.PostRenderers, opts.PostRenderers)
 
@@ -57,5 +72,27 @@ func WithNamespace(namespace string) RenderOption {
 func WithPostRenderer(postRenderer enginetypes.PostRenderer) RenderOption {
 	return option.FunctionalOption[RenderOptions](func(target *RenderOptions) {
 		target.PostRenderers = append(target.PostRenderers, postRenderer)
+	})
+}
+
+// WithSourceBase sets the resolved input the definition was read
+// from. Authored manifest paths then resolve relative to that input:
+// local bases keep operating-system semantics anchored at the
+// definition's native placement, remote bases resolve within their
+// acquired tree, and self-contained locators acquire their own
+// source through the resolver.
+func WithSourceBase(base source.Resolved) RenderOption {
+	return option.FunctionalOption[RenderOptions](func(target *RenderOptions) {
+		target.SourceBase = base
+	})
+}
+
+// WithSourceResolver injects the source resolver used to acquire
+// self-contained manifest locators and to resolve paths inside
+// remote bases. Without one, in-tree resolution still works and
+// remote acquisition fails closed.
+func WithSourceResolver(resolver *source.Resolver) RenderOption {
+	return option.FunctionalOption[RenderOptions](func(target *RenderOptions) {
+		target.SourceResolver = resolver
 	})
 }

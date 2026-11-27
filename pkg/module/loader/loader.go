@@ -17,6 +17,7 @@ import (
 
 	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/source"
 )
 
 const definitionFailurePrefix = "invalid module definition: "
@@ -65,6 +66,19 @@ func LoadFromPath(
 	}
 
 	return Load(ctx, os.DirFS("/"), relative, opts...)
+}
+
+// LoadResolved decodes and defaults one definition from a resolved
+// source input: the entry selects the definition file within the
+// input's read-only filesystem, whose placement semantics the entry
+// already carries. Loading a definition never acquires its manifests
+// — a remote manifests path stays an unread string until rendering.
+func LoadResolved(
+	ctx context.Context,
+	resolved source.Resolved,
+	opts ...LoadOption,
+) (toolApi.PlatformModuleDefinition, error) {
+	return Load(ctx, resolved.Filesystem(), resolved.Entry(), opts...)
 }
 
 // Load decodes one document and applies placement defaults.
