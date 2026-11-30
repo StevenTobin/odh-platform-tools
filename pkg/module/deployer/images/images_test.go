@@ -517,6 +517,8 @@ func TestSnapshotInitImageSources(t *testing.T) {
 	g := NewWithT(t)
 	definition := snapshotDefinition(nil, "controller:literal")
 	definition.Spec.Controller.Deployment.InitContainer = &toolApi.ContainerTarget{Image: "{{INIT_IMAGE}}"}
+	definition.Spec.Deploy.ImageValues = map[string]string{"INIT_IMAGE": "registry.example/init:saved"}
+	g.Expect(Snapshot("", definition)).To(Equal(map[string]string{"INIT_IMAGE": "registry.example/init:saved"}))
 	path := writeSources(t, "sources.yaml", initSourcesYAML)
 	g.Expect(Snapshot(path, definition)).To(Equal(map[string]string{"INIT_IMAGE": "registry.example/init:file"}))
 	t.Setenv("INIT_IMAGE", "registry.example/init:env")

@@ -66,7 +66,7 @@ func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
 		return Result{}, err
 	}
 
-	resources, err := a.render(ctx, definition, options.DefinitionFile)
+	resources, err := a.render(ctx, definition, options.DefinitionFile, renderer.WithNamespace(definition.Spec.Deploy.Namespace))
 	if err != nil {
 		return Result{}, err
 	}

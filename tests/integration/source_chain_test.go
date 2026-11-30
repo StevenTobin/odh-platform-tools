@@ -563,11 +563,8 @@ func TestSourceChainKustomizeRendersUnaccessedSymlinks(t *testing.T) {
 }
 
 // TestSourceChainDeployAppliesBoundImagesAndEnv proves source-mode
-// deployment through the production composition: the module source is
-// prepared once — acquisition, inference, render — and the deployer
-// applies the bound main image, the authored init image, the platform
-// environment, and the related-image value resolved from inside the
-// acquired tree.
+// deployment reads the saved config for the bound main image, authored
+// init image, namespace, platform version, and related-image value.
 func TestSourceChainDeployAppliesBoundImagesAndEnv(t *testing.T) {
 	chartDir := t.TempDir()
 	writeSourceChainChart(t, chartDir)
@@ -582,16 +579,15 @@ func TestSourceChainDeployAppliesBoundImagesAndEnv(t *testing.T) {
 	harness := newDeployHarness(t)
 
 	output := filepath.Join(t.TempDir(), "module.yaml")
-	imagesFile := filepath.Join(chartDir, "related-images.yaml")
 	_, err := generatecli.Action(t.Context(), generator.Options{
 		Source: "image://" + tag, Name: "sourcechain", InitContainer: "sourcechain-setup",
 		RelatedImagesFile: "related-images.yaml", Output: output, Timeout: time.Minute,
+		DeployNamespace: "run-namespace", PlatformVersion: "2.19.0",
 	})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	_, err = harness.deploy(t.Context(), deployer.Options{
-		DefinitionFile: output, RelatedImagesFile: imagesFile,
-		PlatformVersion: "2.19.0", Namespace: "run-namespace", Timeout: time.Minute,
+		DefinitionFile: output, ContextNamespace: "default", Timeout: time.Minute,
 		SourceResolver: source.NewResolver(source.WithGitTree(git.TreeFunc())),
 	})
 	g.Expect(err).NotTo(HaveOccurred())

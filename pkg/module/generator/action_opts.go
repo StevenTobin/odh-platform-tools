@@ -53,9 +53,15 @@ type Options struct {
 	// mandatory whenever the rendered Deployment has init containers.
 	InitContainer string
 
-	// RelatedImagesFile optionally names a related images file whose
-	// names are copied into the generated definition.
+	// RelatedImagesFile optionally names a file of related image names
+	// and values to copy into the generated definition.
 	RelatedImagesFile string
+
+	// DeployNamespace is the optional render and deployment namespace.
+	DeployNamespace string
+
+	// PlatformVersion is the optional deployment platform version.
+	PlatformVersion string
 
 	// ValuesFile optionally names a Helm values file. Helm sources
 	// only.

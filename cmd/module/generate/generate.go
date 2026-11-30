@@ -124,6 +124,8 @@ func classify(err error) (string, int) {
 type generateOptions struct {
 	sources           sourceflags.Options
 	relatedImagesFile string
+	deployNamespace   string
+	platformVersion   string
 	output            nonEmptyValue
 	timeout           time.Duration
 }
@@ -171,7 +173,11 @@ func NewGenerateCommand(run Run) *cobra.Command {
 	flags := command.Flags()
 	options.sources.Register(flags)
 	flags.StringVar(&options.relatedImagesFile, "related-images-file", "",
-		"YAML file of related image sources; only the names are copied (no automatic discovery)")
+		"YAML file of related image names and values to copy into the definition")
+	flags.StringVar(&options.deployNamespace, "deploy-namespace", "",
+		"namespace for rendering and subsequent deployment")
+	flags.StringVar(&options.platformVersion, "platform-version", "",
+		"platform version to save for deployment")
 	flags.Var(&options.output, "output",
 		"destination: stdout (default) or a file path created once with 0600 permissions")
 	flags.DurationVar(&options.timeout, "timeout", DefaultTimeout,
@@ -209,6 +215,8 @@ func (o generateOptions) execute(
 	identity := positional
 	request := o.sources.Input()
 	request.RelatedImagesFile = o.relatedImagesFile
+	request.DeployNamespace = o.deployNamespace
+	request.PlatformVersion = o.platformVersion
 	request.Output = o.output.value
 	request.Timeout = o.timeout
 	if locator != "" {

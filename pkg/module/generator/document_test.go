@@ -67,7 +67,7 @@ func TestMinimalDocumentRoundTripsThroughLoader(t *testing.T) {
 
 	document, err := encodeDocument(minimalDocument(
 		"foobar", "foobar", fooBarType(), toolApi.FormatHelm, "chart",
-		values, relatedImages, selection))
+		values, relatedImages, selection, toolApi.DeploymentDefaults{}))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	path := filepath.Join(t.TempDir(), "module.yaml")
@@ -105,7 +105,7 @@ func TestMinimalDocumentOmitsDefaultFields(t *testing.T) {
 
 	document, err := encodeDocument(minimalDocument(
 		"foobar", "foobar", fooBarType(), toolApi.FormatKustomize, "",
-		nil, nil, selection))
+		nil, nil, selection, toolApi.DeploymentDefaults{}))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	text := string(document)
@@ -141,7 +141,7 @@ func TestMinimalDocumentKeepsNondefaultInstanceName(t *testing.T) {
 
 	document, err := encodeDocument(minimalDocument(
 		"foobar", "default-foobaroperator", fooBarType(), toolApi.FormatHelm, "chart",
-		nil, nil, baseSelection()))
+		nil, nil, baseSelection(), toolApi.DeploymentDefaults{}))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	g.Expect(string(document)).To(ContainSubstring("name: default-foobaroperator"))
@@ -202,7 +202,7 @@ func TestMinimalDocumentKeepsNondefaultSelections(t *testing.T) {
 
 			document, err := encodeDocument(minimalDocument(
 				"foobar", "foobar", fooBarType(), toolApi.FormatHelm, "chart",
-				nil, nil, tc.selection))
+				nil, nil, tc.selection, toolApi.DeploymentDefaults{}))
 			g.Expect(err).NotTo(HaveOccurred())
 
 			text := string(document)
@@ -226,7 +226,7 @@ func TestEncodeDocumentPreservesLiteralValues(t *testing.T) {
 
 	document, err := encodeDocument(minimalDocument(
 		"foobar", "foobar", fooBarType(), toolApi.FormatHelm, "chart",
-		documentValues(), nil, baseSelection()))
+		documentValues(), nil, baseSelection(), toolApi.DeploymentDefaults{}))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	text := string(document)
@@ -242,7 +242,7 @@ func TestEncodeDocumentPreservesLiteralValues(t *testing.T) {
 		"foobar", "foobar", fooBarType(), toolApi.FormatHelm, "chart",
 		map[string]apiextensionsv1.JSON{
 			"max": {Raw: []byte("18446744073709551615")},
-		}, nil, baseSelection()))
+		}, nil, baseSelection(), toolApi.DeploymentDefaults{}))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	g.Expect(string(edge)).To(ContainSubstring("max: 18446744073709551615"))
@@ -259,12 +259,12 @@ func TestEncodeDocumentIsDeterministic(t *testing.T) {
 
 	first, err := encodeDocument(minimalDocument(
 		"foobar", "foobar", fooBarType(), toolApi.FormatHelm, "chart",
-		values, []string{"a-image", "b-image"}, baseSelection()))
+		values, []string{"a-image", "b-image"}, baseSelection(), toolApi.DeploymentDefaults{}))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	second, err := encodeDocument(minimalDocument(
 		"foobar", "foobar", fooBarType(), toolApi.FormatHelm, "chart",
-		values, []string{"a-image", "b-image"}, baseSelection()))
+		values, []string{"a-image", "b-image"}, baseSelection(), toolApi.DeploymentDefaults{}))
 	g.Expect(err).NotTo(HaveOccurred())
 
 	g.Expect(first).To(Equal(second))

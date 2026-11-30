@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"slices"
 
@@ -77,8 +78,8 @@ type Input struct {
 	InitContainer string
 
 	// RelatedImagesFile optionally names a related images file — a
-	// bare path or a self-contained locator — whose names are copied
-	// into the generated definition.
+	// bare path or a self-contained locator — whose names and values
+	// are copied into the generated definition.
 	RelatedImagesFile string
 
 	// ValuesFile optionally names a Helm values file — a bare path or
@@ -88,13 +89,11 @@ type Input struct {
 	// Values holds ordered Helm --set expressions. Helm sources only.
 	Values []string
 
-	// Namespace is the render namespace of the invoking deployment.
-	// Empty — the portable generation default — leaves namespace
-	// handling to the source; a deploying caller sets its resolved
-	// namespace so chart objects templated against the release
-	// namespace land in the deploy namespace exactly like the local
-	// config path's render.
+	// Namespace supplies the render namespace and the deployment default.
 	Namespace string
+
+	// PlatformVersion supplies the deployment default.
+	PlatformVersion string
 }
 
 // validate reports whether the input is usable. A sourceless input is
@@ -150,7 +149,7 @@ type Inference struct {
 // selections, and a nondefault instance name.
 func (in *Inference) Document() map[string]any {
 	return minimalDocument(in.name, in.instanceName, in.moduleType, in.format,
-		in.manifestsPath, in.values, in.relatedImages, in.selection)
+		in.manifestsPath, in.values, in.relatedImages, in.selection, in.Definition.Spec.Deploy)
 }
 
 // Infer renders and infers a module definition from a resolved source
@@ -208,10 +207,11 @@ func (a *Action) Infer(ctx context.Context, input Input) (*Inference, error) {
 		return nil, err
 	}
 
-	relatedImages, err := loadRelatedImageNames(ctx, resolver, base, input.RelatedImagesFile)
+	imageValues, err := loadRelatedImages(ctx, resolver, base, input.RelatedImagesFile)
 	if err != nil {
 		return nil, err
 	}
+	relatedImages := slices.Sorted(maps.Keys(imageValues))
 
 	discovery, err := a.bootstrap(ctx, base, resolver, format, helmValues, input.Name, input.Namespace)
 	if err != nil {
@@ -255,6 +255,11 @@ func (a *Action) Infer(ctx context.Context, input Input) (*Inference, error) {
 
 	definition := effectiveDefinition(
 		name, instanceName, discovery.moduleType, format, manifestsPath, helmValues, relatedImages, selection)
+	definition.Spec.Deploy = toolApi.DeploymentDefaults{
+		Namespace:       input.Namespace,
+		PlatformVersion: input.PlatformVersion,
+		ImageValues:     imageValues,
+	}
 
 	if err := renderer.CheckReserved(definition, resources); err != nil {
 		return nil, err
@@ -446,17 +451,13 @@ func loadHelmValues(
 	return values.Load(filesystem, entry, overrides)
 }
 
-// loadRelatedImageNames copies the related-image names of the
-// optional related images file through the existing permissive
-// decoder, sorted and deduplicated. Values are never resolved against
-// the environment, and the authored locator resolves against the
-// module source like every auxiliary input.
-func loadRelatedImageNames(
+// loadRelatedImages copies literal values from the optional auxiliary file.
+func loadRelatedImages(
 	ctx context.Context,
 	resolver *source.Resolver,
 	base source.Resolved,
 	path string,
-) ([]string, error) {
+) (map[string]string, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -476,14 +477,12 @@ func loadRelatedImageNames(
 		)
 	}
 
-	names := make([]string, 0, len(config.RelatedImages))
+	values := make(map[string]string, len(config.RelatedImages))
 	for _, image := range config.RelatedImages {
-		names = append(names, image.Name)
+		values[image.Name] = image.Value
 	}
 
-	slices.Sort(names)
-
-	return slices.Compact(names), nil
+	return values, nil
 }
 
 // resolveAuxiliary resolves an auxiliary authored locator — a values

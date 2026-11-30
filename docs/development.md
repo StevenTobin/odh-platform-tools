@@ -94,9 +94,9 @@ podman run --rm -v "$PWD/examples:/work/examples:ro,Z" \
 
 Deploying from the container mounts the module and a kubeconfig read-only
 and points the CLI at the kubeconfig through the standard `KUBECONFIG`
-environment variable. `--config` and `--platform-version` are required; the
-examples below mount the Helm sample module and set its controller image
-source. The cluster nodes must have access to that image. The API server
+environment variable. The Helm sample below supplies its platform version
+with `--platform-version` and sets its controller image source. The cluster
+nodes must have access to that image. The API server
 address in the kubeconfig must be reachable inside the container. For a
 local cluster that advertises the host loopback address, run the host CLI
 as in the mock walkthrough. Exec-auth kubeconfigs require their configured

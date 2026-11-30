@@ -141,15 +141,14 @@ and applies the controller package. Apply the module instance separately.
 ```
 odh-platform-tools module deploy \
   --config <definition.yaml> \
-  --platform-version <semver> \
-  [--related-images-file related-images.yaml] [--wait] ...
+  [--wait]
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--config` | — | Local module definition file (required) |
-| `--platform-version` | — | Platform version, shared by platform config and deploy (required) |
-| `--related-images-file` | — | YAML file of related image sources (no automatic discovery) |
+| `--platform-version` | `spec.deploy.platformVersion` | Platform version override. Required when absent from the definition. |
+| `--related-images-file` | — | YAML file that overrides image values saved in the definition |
 | `--monitoring-namespace` | — | Injected as `MONITORING_NAMESPACE` |
 | `--platform-type` | `OpenDataHub` | Injected as `ODH_MODULE_OPERATOR_PLATFORM_TYPE` |
 | `--field-manager` | `platform.opendatahub.io` | SSA field manager (≤63 chars, label value) |
@@ -158,12 +157,11 @@ odh-platform-tools module deploy \
 | `--wait-timeout` | `30s` | Shared rollout wait budget; capped by remaining `--timeout` |
 | `--output` | `text` | Report format: `text` or `json` |
 
-Standard kubeconfig/context/namespace/auth flags are inherited from the root
-command (kubectl semantics: explicit flag, else context namespace, else
-`default`).
+The deploy namespace comes from `--namespace`, then `spec.deploy.namespace`,
+then the selected kubeconfig context, which falls back to `default`.
 
-A generated definition can carry a pinned Git manifest path. Pass a local
-`--related-images-file` at deploy time to supply image values.
+When the definition supplies a platform version, `--config` alone is
+sufficient. Deploy reads any saved image values from the definition.
 
 Report: status (`applied` | `failed`), confirmed owner identity, attempted
 and completed stages, `applyCompleted`, wait state, and classified
@@ -200,10 +198,10 @@ relatedImages:
   value: quay.io/example/example-controller:v1.0.0
 ```
 
-Entry names are case-sensitive. A matching process environment variable
-takes precedence, and an explicitly empty variable masks its file value.
-Missing, null, and empty entry values supply no file value. Omit the flag
-to resolve sources from the environment alone.
+Entry names are case-sensitive. For each name, deploy checks the process
+environment, the override file, then `spec.deploy.imageValues`. An
+explicitly empty environment variable or override entry masks lower-priority
+values.
 
 The loader uses Viper's default decoding and keeps text such as `${VARIABLE}`
 literal. File linting and image-reference validation are outside this format
@@ -233,7 +231,9 @@ odh-platform-tools module generate --source <locator> [inference flags] [--outpu
 | `--init-container` | — | Controller init container name; required when the rendered Deployment has init containers |
 | `--values` | — | Ordered Helm set expression, each preserved verbatim including commas; repeatable (Helm sources only) |
 | `--values-file` | — | Helm values file; a single nonempty occurrence (Helm sources only) |
-| `--related-images-file` | — | YAML file of related image sources; only the names are copied |
+| `--related-images-file` | — | YAML file of related image names and values to save in the definition |
+| `--deploy-namespace` | — | Namespace for generation renders and subsequent deployment |
+| `--platform-version` | — | Platform version to save for subsequent deployment |
 | `--output` | `stdout` | `stdout` or a file path created once with 0600 permissions |
 | `--timeout` | `5m` | Overall invocation budget, including acquisition, inference, and publication |
 
@@ -305,11 +305,10 @@ Whatever wins is stored in plaintext in the generated file.
 
 ### Related images
 
-`--related-images-file` reads the same YAML format as `module deploy` but
-copies only the entry names — sorted and deduplicated — into
-`spec.relatedImages`. Values and the file path are never stored. Deployment
-resolves the names the unchanged way, from the environment or a
-`--related-images-file` passed again to `module deploy`.
+`--related-images-file` reads the same YAML format as `module deploy`.
+Generation writes the sorted, deduplicated names to `spec.relatedImages`
+and their literal values to `spec.deploy.imageValues`. For duplicate names,
+the last value wins. Deploy can use these values without the source file.
 
 ### Source workflows
 

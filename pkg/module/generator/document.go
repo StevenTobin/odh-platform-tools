@@ -133,6 +133,7 @@ func minimalDocument(
 	values map[string]apiextensionsv1.JSON,
 	relatedImages []string,
 	selection controllerSelection,
+	deploy toolApi.DeploymentDefaults,
 ) map[string]any {
 	manifests := map[string]any{
 		"format": string(format),
@@ -199,6 +200,9 @@ func minimalDocument(
 
 	if len(relatedImages) > 0 {
 		spec["relatedImages"] = relatedImages
+	}
+	if deploy.Namespace != "" || deploy.PlatformVersion != "" || len(deploy.ImageValues) > 0 {
+		spec["deploy"] = deploy
 	}
 
 	return map[string]any{

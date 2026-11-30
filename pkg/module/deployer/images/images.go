@@ -18,6 +18,7 @@ limitations under the License.
 package images
 
 import (
+	"maps"
 	"os"
 	"regexp"
 
@@ -31,20 +32,30 @@ import (
 // optional YAML file, and explicitly empty environment values mask file values.
 // The result contains only nonempty values.
 func Load(path string, keys []string) (map[string]string, error) {
+	return load(path, keys, nil)
+}
+
+func load(path string, keys []string, defaults map[string]string) (map[string]string, error) {
+	fileValues := make(map[string]string, len(defaults))
+	maps.Copy(fileValues, defaults)
+
 	var file api.RelatedImagesConfig
 	if path != "" {
 		if err := config.LoadFromPath(path, &file); err != nil {
 			return nil, imageFileFailure(path, err)
 		}
 	}
+	for _, entry := range file.RelatedImages {
+		fileValues[entry.Name] = entry.Value
+	}
 
-	return resolveSources(file, keys)
+	return resolveSources(fileValues, keys), nil
 }
 
 // Snapshot resolves related images and tokens in both controller image fields.
 // Only RelatedImages controls which values are injected as environment variables.
 func Snapshot(path string, definition toolApi.PlatformModuleDefinition) (map[string]string, error) {
-	return Load(path, snapshotKeys(definition))
+	return load(path, snapshotKeys(definition), definition.Spec.Deploy.ImageValues)
 }
 
 // snapshotKeys collects the names a snapshot resolves: the definition's
@@ -77,12 +88,7 @@ func imageFileFailure(path string, err error) error {
 }
 
 // resolveSources merges file values with environment precedence.
-func resolveSources(file api.RelatedImagesConfig, keys []string) (map[string]string, error) {
-	fileValues := make(map[string]string, len(file.RelatedImages))
-	for _, entry := range file.RelatedImages {
-		fileValues[entry.Name] = entry.Value
-	}
-
+func resolveSources(fileValues map[string]string, keys []string) map[string]string {
 	values := make(map[string]string, len(keys))
 	for _, key := range keys {
 		value, present := os.LookupEnv(key)
@@ -95,7 +101,7 @@ func resolveSources(file api.RelatedImagesConfig, keys []string) (map[string]str
 		}
 	}
 
-	return values, nil
+	return values
 }
 
 var imageTokenPattern = regexp.MustCompile(`^\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}$`)

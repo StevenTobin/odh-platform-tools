@@ -322,8 +322,8 @@ func TestGenerateCLIKustomizeRoundTrip(t *testing.T) {
 
 // TestGenerateCLIValuesAndRelatedImages proves file plus repeatable
 // flag overrides reach the generated values with booleans, numbers,
-// nested structures, and nulls preserved, and related-image names are
-// sorted and deduplicated without their values.
+// nested structures, and nulls preserved, and related-image names
+// and values are saved for deployment.
 func TestGenerateCLIValuesAndRelatedImages(t *testing.T) {
 	t.Parallel()
 
@@ -367,8 +367,10 @@ func TestGenerateCLIValuesAndRelatedImages(t *testing.T) {
 	}))
 
 	g.Expect(definition.Spec.RelatedImages).To(Equal([]string{"alpha-image", "zeta-image"}))
-	g.Expect(stdout).NotTo(ContainSubstring("secret-"),
-		"related-image values must never be embedded")
+	g.Expect(definition.Spec.Deploy.ImageValues).To(Equal(map[string]string{
+		"alpha-image": "quay.io/example/alpha:v2",
+		"zeta-image":  "quay.io/example/zeta:v1",
+	}))
 }
 
 // TestGenerateCLIInitContainerSelection proves init containers require

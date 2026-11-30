@@ -35,11 +35,31 @@ go run github.com/lburgazzoli/odh-platform-tools/cmd module lint \
 
 Both examples run a mock controller. [Deploy the mock modules in Kind](docs/mock.md)
 
+### Run the CLI from a container image
+
+From the repository root, build the CLI image once, then use it to lint
+the bundled Helm module. Podman mounts the sample chart read-only.
+
+```sh
+make container-build
+
+podman run \
+  --rm \
+  -v "$PWD/examples:/work/examples:ro,Z" \
+  quay.io/lburgazzoli/odh-platform-tools:dev \
+  module lint \
+  --config /work/examples/helm/chart/module.yaml
+```
+
+For commands that connect to a cluster, see the
+[container deployment examples](docs/development.md#container-images).
+
 ### Validate Feast from a published image
 
 This example uses the pinned linux/amd64 Feast module operator image from a
 successful OpenShift validation. Generation reads the image's Git provenance
-and writes a definition pointing to the exact chart commit.
+and saves the exact chart commit, image values, target namespace, and platform
+version in the definition.
 
 ```sh
 out=$(mktemp -d)
@@ -59,6 +79,8 @@ go run github.com/lburgazzoli/odh-platform-tools/cmd module generate \
   --name data \
   --instance-name default-feastoperator \
   --init-container copy-manifests \
+  --deploy-namespace "$namespace" \
+  --platform-version 3.5.0 \
   --values "namespace=$namespace" \
   --related-images-file "fs:$out/related-images.yaml" \
   --output "$out/feast.yaml"
@@ -68,16 +90,13 @@ go run github.com/lburgazzoli/odh-platform-tools/cmd module lint \
 
 The current cluster context should point to an amd64 test cluster with the
 ServiceMonitor API. Create the Feast namespace once, then deploy the controller
-and apply the instance from the same source commit.
+from the saved definition and apply the instance from the same source commit.
 
 ```sh
 kubectl create namespace "$namespace"
 
 go run github.com/lburgazzoli/odh-platform-tools/cmd module deploy \
-  --namespace "$namespace" \
   --config "$out/feast.yaml" \
-  --related-images-file "$out/related-images.yaml" \
-  --platform-version 3.5.0 \
   --wait \
   --wait-timeout 3m
 

@@ -18,6 +18,7 @@ limitations under the License.
 package deployer
 
 import (
+	"cmp"
 	"context"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -90,7 +91,23 @@ func New(opts ...DeployerOption) *Deployer {
 
 // load reads the definition and resolves image sources locally.
 func (r *Deployer) load(ctx context.Context) error {
-	parsed, err := semver.ParseTolerant(r.options.PlatformVersion)
+	definition, err := loader.LoadFromPath(ctx, r.options.DefinitionFile)
+	if err != nil {
+		return err
+	}
+
+	defaults := definition.Spec.Deploy
+	r.options.Namespace = cmp.Or(r.options.Namespace, defaults.Namespace, r.options.ContextNamespace)
+	if r.options.Namespace == "" {
+		return moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "invalid deploy options: Namespace is required")
+	}
+
+	platformVersion := cmp.Or(r.options.PlatformVersion, defaults.PlatformVersion)
+	if platformVersion == "" {
+		return moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "invalid deploy options: PlatformVersion is required")
+	}
+
+	parsed, err := semver.ParseTolerant(platformVersion)
 	if err != nil {
 		return moduleerrors.New(
 			moduleerrors.ErrInvalidDeployOptions,
@@ -99,10 +116,6 @@ func (r *Deployer) load(ctx context.Context) error {
 		)
 	}
 
-	definition, err := loader.LoadFromPath(ctx, r.options.DefinitionFile)
-	if err != nil {
-		return err
-	}
 	snapshot, err := images.Snapshot(r.options.RelatedImagesFile, definition)
 	if err != nil {
 		return err

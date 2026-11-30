@@ -55,9 +55,8 @@ env:
   INSTANCE_MANIFEST: "config/samples/instance.yaml"
 
   # Optional: related images YAML (name and value entries), relative
-  # to the repo root. Generation copies only the names into the
-  # definition; deploy resolves the current values from the same
-  # file. Leave empty when the module declares no related images.
+  # to the repo root. Generation saves the names and values in the
+  # definition. Leave empty when the module declares no related images.
   RELATED_IMAGES_FILE: "related-images.yaml"
 
   # Optional overrides: module name (when the platform registers the

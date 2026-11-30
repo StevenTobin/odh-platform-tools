@@ -105,6 +105,27 @@ spec:
                 required:
                 - deployment
                 type: object
+              deploy:
+                description: DeploymentDefaults supplies inputs for deploying a saved
+                  definition.
+                properties:
+                  imageValues:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      ImageValues supplies image source values keyed by name. Deploy-time
+                      environment and file overrides take precedence.
+                    type: object
+                  namespace:
+                    description: |-
+                      Namespace takes precedence over the kubeconfig context namespace.
+                      An explicit deploy namespace overrides it.
+                    type: string
+                  platformVersion:
+                    description: PlatformVersion supplies the platform version unless
+                      overridden at deploy time.
+                    type: string
+                type: object
               instance:
                 description: Instance describes the module CR identity. This tool
                   does not create the CR.

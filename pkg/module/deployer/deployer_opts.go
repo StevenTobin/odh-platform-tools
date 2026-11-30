@@ -47,11 +47,14 @@ type Options struct {
 	// SourceResolver acquires pinned manifest trees.
 	SourceResolver *source.Resolver
 
-	// RelatedImagesFile selects a YAML file. An empty path uses only the environment.
+	// RelatedImagesFile selects a YAML file that overrides the definition's image values.
 	RelatedImagesFile string
 
-	// Namespace is the required rendering and platform-config namespace.
+	// Namespace overrides the definition and context namespaces.
 	Namespace string
+
+	// ContextNamespace is the fallback rendering and platform-config namespace.
+	ContextNamespace string
 
 	// MonitoringNamespace sets MONITORING_NAMESPACE; empty omits it.
 	MonitoringNamespace string
@@ -59,7 +62,7 @@ type Options struct {
 	// PlatformType defaults to DefaultPlatformType.
 	PlatformType string
 
-	// PlatformVersion is required and parsed with semver.ParseTolerant.
+	// PlatformVersion overrides the version in the definition.
 	PlatformVersion string
 
 	// Timeout is the required positive invocation budget.
@@ -125,20 +128,6 @@ func (o Options) Validate() error {
 func (o Options) ValidateSettings() error {
 	if o.DefinitionFile == "" || source.IsURI(o.DefinitionFile) {
 		return moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "invalid deploy options: DefinitionFile must be a local path")
-	}
-
-	if o.PlatformVersion == "" {
-		return moduleerrors.New(
-			moduleerrors.ErrInvalidDeployOptions,
-			"invalid deploy options: PlatformVersion is required",
-		)
-	}
-
-	if o.Namespace == "" {
-		return moduleerrors.New(
-			moduleerrors.ErrInvalidDeployOptions,
-			"invalid deploy options: Namespace is required",
-		)
 	}
 
 	if o.Timeout <= 0 {

@@ -425,9 +425,8 @@ func TestRunRejectsErrorFindings(t *testing.T) {
 }
 
 // TestRunFlowsValuesAndRelatedImages proves a values file and ordered
-// overrides reach both renders and the final document, and related
-// image names are copied sorted and deduplicated without their
-// values.
+// overrides reach both renders and deployment defaults round-trip
+// through the generated document.
 func TestRunFlowsValuesAndRelatedImages(t *testing.T) {
 	t.Parallel()
 
@@ -459,6 +458,8 @@ func TestRunFlowsValuesAndRelatedImages(t *testing.T) {
 		ValuesFile:        valuesFile,
 		Values:            []string{"replicas=3"},
 		RelatedImagesFile: imagesFile,
+		DeployNamespace:   "applications",
+		PlatformVersion:   "3.5.0",
 	})
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -477,11 +478,16 @@ func TestRunFlowsValuesAndRelatedImages(t *testing.T) {
 	g.Expect(text).To(ContainSubstring("replicas: 3"))
 	g.Expect(text).To(ContainSubstring("a-image"))
 	g.Expect(text).To(ContainSubstring("z-image"))
-	g.Expect(text).NotTo(ContainSubstring("quay.io/example/z"))
-	g.Expect(text).NotTo(ContainSubstring("quay.io/example/a:"))
-
 	loaded := decodeGenerated(t, g, result.YAML)
 	g.Expect(loaded.Spec.RelatedImages).To(Equal([]string{"a-image", "z-image"}))
+	g.Expect(loaded.Spec.Deploy).To(Equal(toolApi.DeploymentDefaults{
+		Namespace:       "applications",
+		PlatformVersion: "3.5.0",
+		ImageValues: map[string]string{
+			"a-image": "quay.io/example/a:v2",
+			"z-image": "quay.io/example/z:v9",
+		},
+	}))
 }
 
 // TestRunPublishesCreateOnlyFileOutput proves file output publishes

@@ -277,15 +277,15 @@ nested:
 empty: null
 `
 
-	// generateRelatedImagesYAML is unordered with a duplicate name and
-	// value payloads that must never reach the generated document.
+	// generateRelatedImagesYAML is unordered and repeats one name so
+	// the last value can be checked.
 	generateRelatedImagesYAML = `relatedImages:
 - name: zeta-image
-  value: quay.io/example/secret-zeta:v1
+  value: quay.io/example/zeta:v1
 - name: alpha-image
-  value: quay.io/example/secret-alpha:v1
+  value: quay.io/example/alpha:v1
 - name: alpha-image
-  value: quay.io/example/secret-alpha:v2
+  value: quay.io/example/alpha:v2
 `
 
 	// generateMalformedValuesYAML is not a mapping document; its

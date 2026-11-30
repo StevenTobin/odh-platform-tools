@@ -41,7 +41,9 @@ No network or diagnostic sandbox is promised.
 | `--init-container` | yes when init containers exist | Must name one rendered init container exactly |
 | `--values-file` | no | Helm only; one nonempty YAML mapping, loaded first |
 | `--values` | no, repeatable | Helm only; ordered set expressions, applied after the file |
-| `--related-images-file` | no | YAML file of related image sources; only names are copied |
+| `--related-images-file` | no | YAML file of related image names and values to save |
+| `--deploy-namespace` | no | Namespace for rendering and subsequent deployment |
+| `--platform-version` | no | Platform version to save for deployment |
 
 Omit every option that does not apply — empty values are rejected for
 `--name`, `--instance-name`, `--init-container`, and `--output`, and
@@ -123,12 +125,10 @@ relatedImages:
   value: quay.io/example/example-controller:v1.0.0
 ```
 
-Generation copies only the entry **names** — sorted and
-deduplicated — into `spec.relatedImages`. Values and the file path are
-never stored in the generated definition. At deployment the names are
-resolved again, from the process environment or from a
-`--related-images-file` passed to `module deploy`; pass the current
-values file again at that point.
+Generation writes sorted, deduplicated names to `spec.relatedImages`
+and their literal values to `spec.deploy.imageValues`. Deploy uses the
+saved values by default. The process environment and a deploy-time
+`--related-images-file` can override them.
 
 Main and init container images are copied into the definition
 **unchanged** — they are never rewritten to `{{VARIABLE}} related-image

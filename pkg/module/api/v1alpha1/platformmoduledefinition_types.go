@@ -126,8 +126,28 @@ type PlatformModuleDefinitionSpec struct {
 	// +optional
 	RelatedImages []string `json:"relatedImages,omitzero"`
 
+	// +optional
+	Deploy DeploymentDefaults `json:"deploy,omitzero"`
+
 	// +required
 	Controller Controller `json:"controller"`
+}
+
+// DeploymentDefaults supplies inputs for deploying a saved definition.
+type DeploymentDefaults struct {
+	// Namespace takes precedence over the kubeconfig context namespace.
+	// An explicit deploy namespace overrides it.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// PlatformVersion supplies the platform version unless overridden at deploy time.
+	// +optional
+	PlatformVersion string `json:"platformVersion,omitempty"`
+
+	// ImageValues supplies image source values keyed by name. Deploy-time
+	// environment and file overrides take precedence.
+	// +optional
+	ImageValues map[string]string `json:"imageValues,omitempty"`
 }
 
 // Instance describes the module CR identity. This tool does not create the CR.

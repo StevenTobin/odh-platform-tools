@@ -155,6 +155,8 @@ func (a *Action) Run(ctx context.Context, options Options) (Result, error) {
 		InstanceName:      options.InstanceName,
 		InitContainer:     options.InitContainer,
 		RelatedImagesFile: options.RelatedImagesFile,
+		Namespace:         options.DeployNamespace,
+		PlatformVersion:   options.PlatformVersion,
 		ValuesFile:        options.ValuesFile,
 		Values:            options.Values,
 	})

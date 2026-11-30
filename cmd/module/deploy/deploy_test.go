@@ -240,20 +240,19 @@ func TestDeployCommandDefaults(t *testing.T) {
 
 	recorder := &recordingDeploy{}
 
-	_, _, err := executeDeploy(t.Context(), t, recorder.deploy, deployFlags...)
+	_, _, err := executeDeploy(t.Context(), t, recorder.deploy, "--config", "definition.yaml")
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// No wait by default, the standard budgets, the canonical field
 	// manager, text output, and the standard default namespace from
 	// the standalone no-namespace kubeconfig.
 	g.Expect(recorder.options).To(Equal([]deployer.Options{{
-		DefinitionFile:  "definition.yaml",
-		PlatformVersion: "2.19.0",
-		Namespace:       "default",
-		FieldManager:    deployer.DefaultFieldManager,
-		Timeout:         DefaultTimeout,
-		Wait:            false,
-		WaitTimeout:     DefaultWaitTimeout,
+		DefinitionFile:   "definition.yaml",
+		ContextNamespace: "default",
+		FieldManager:     deployer.DefaultFieldManager,
+		Timeout:          DefaultTimeout,
+		Wait:             false,
+		WaitTimeout:      DefaultWaitTimeout,
 	}}))
 }
 
@@ -666,35 +665,17 @@ func TestDeployCommandJSONReportGolden(t *testing.T) {
 	})
 }
 
-func TestDeployCommandFlagFailures(t *testing.T) {
+func TestDeployCommandRejectsInvalidOutputFormat(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name  string
-		flags []string
-	}{
-		{"missing platform version", []string{"--config", "definition.yaml"}},
-		{
-			"invalid output format",
-			append(slicesClone(deployFlags), "--output", "yaml"),
-		},
-	}
-
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			g := NewWithT(t)
-
-			recorder := &recordingDeploy{}
-
-			stdout, _, err := executeDeploy(t.Context(), t, recorder.deploy, testCase.flags...)
-			g.Expect(err).To(HaveOccurred())
-			g.Expect(exitCode(err)).To(Equal(ExitUsage))
-			g.Expect(recorder.calls).To(Equal(0))
-			g.Expect(stdout).To(BeEmpty())
-		})
-	}
+	g := NewWithT(t)
+	recorder := &recordingDeploy{}
+	stdout, _, err := executeDeploy(t.Context(), t, recorder.deploy,
+		append(slicesClone(deployFlags), "--output", "yaml")...)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(exitCode(err)).To(Equal(ExitUsage))
+	g.Expect(recorder.calls).To(Equal(0))
+	g.Expect(stdout).To(BeEmpty())
 }
 
 func TestDeployCommandForwardsInvalidWaitTimeout(t *testing.T) {

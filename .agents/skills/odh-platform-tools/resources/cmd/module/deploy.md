@@ -39,11 +39,9 @@ defined in [the module onboarding](../module.md); read it first.
   by the cluster's nodes. Private registries need an explicitly
   chosen credential approach — do not embed credentials in the
   definition, the related-images file, or rendered values.
-- Current values for every image source the definition declares,
-  either in the process environment or in a current
-  `--related-images-file` (see below).
-- The platform semantic version (`--platform-version`), parsed once
-  and shared by the platform ConfigMap and the deploy pass.
+- Values for declared image sources in the definition, the process
+  environment, or an optional `--related-images-file`.
+- A platform semantic version in the definition or `--platform-version`.
 
 ## Invocation
 
@@ -55,25 +53,23 @@ while the tools iterate without releases):
 go run "github.com/lburgazzoli/odh-platform-tools/cmd@${ODH_TOOLS_REF:?pin ODH_TOOLS_REF}" \
   module deploy \
   --config <definition.yaml> \
-  --platform-version <semver> \
-  --related-images-file <related-images.yaml> \
-  --kubeconfig <kubeconfig> --context <context> --namespace <namespace> \
+  --kubeconfig <kubeconfig> \
+  --context <context> \
   --wait
 ```
 
 Connection flags are inherited from the root command with kubectl
 semantics (`--kubeconfig`, `--context`, `--namespace`, auth flags).
-The namespace resolves as: explicit flag, else the context's
-namespace, else `default`. Pass explicit flags for every deploy of a
-named target; do not rely on ambient context.
+The namespace comes from `--namespace`, then the saved namespace,
+then the kubeconfig context (which falls back to `default`).
 
 Key flags:
 
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--config` | required | Local module definition file |
-| `--platform-version` | — | Platform semantic version (required) |
-| `--related-images-file` | — | YAML file of related image sources |
+| `--platform-version` | `spec.deploy.platformVersion` | Platform semantic version override. Required if the definition omits it. |
+| `--related-images-file` | — | YAML file overriding saved image values |
 | `--wait` | `false` | Wait for the controller Deployment rollout after apply |
 | `--timeout` | `5m` | Overall invocation budget, connection included |
 | `--wait-timeout` | `30s` | Rollout wait budget; capped by remaining `--timeout` |
@@ -97,17 +93,9 @@ relatedImages:
 
 - Entry names are case-sensitive and must match the definition's
   `spec.relatedImages` names and `{{VARIABLE}}` image tokens.
-- A matching process environment variable takes precedence over the
-  file value; an explicitly empty environment variable masks the file
-  value. Use masking deliberately — an empty value means "resolve
-  from the environment, ignore the file" for that name.
-- Missing, null, and empty entry values supply no file value. Omit
-  the flag to resolve sources from the environment alone.
-- Generation copies only the names, never the values, into the
-  definition; deploy resolves values from the current environment or
-  the file passed now. Configure the real controller image in the
-  chart or Kustomize source before generating, not at deploy time —
-  deploy never rewrites controller images.
+- For each name, deploy checks the process environment, the override
+  file, then `spec.deploy.imageValues`. An explicitly empty value
+  masks lower-priority values.
 - Keep operand image values (related images) distinct from the
   controller image: the controller image comes from the definition's
   `spec.controller.deployment.container.image` (literal or
@@ -128,7 +116,7 @@ In order:
      platform type) into the controller containers;
    - a platform ConfigMap named `odh-<definition-name>-config` in the
      target namespace with `data.platformVersion` set to the parsed
-     `--platform-version`. An existing ConfigMap with that exact
+     platform version. An existing ConfigMap with that exact
      identity is merged: its data is preserved except
      platform-managed cert-manager keys, which are removed.
 

@@ -33,6 +33,11 @@ spec:
         replicas: 1
   relatedImages:                  # image source keys resolved at deploy time
   - RELATED_IMAGE_MOCK_CONTROLLER
+  deploy:
+    namespace: example-system
+    platformVersion: 3.5.0
+    imageValues:
+      RELATED_IMAGE_MOCK_CONTROLLER: quay.io/example/mock-controller:v1.0.0
   controller:
     deployment:
       name: mock-controller      # optional; defaults to metadata.name
@@ -82,9 +87,9 @@ odh-platform-tools module lint --config module.yaml
 
 Both invocations produce a definition whose `manifests` path resolves
 relative to the generated file, so lint works from any directory. To deploy,
-follow the [`module deploy`](cli.md#odh-platform-tools-module-deploy)
-instructions — the platform version, connection inputs, and any
-`--related-images-file` are still required.
+pass the generated file to
+[`module deploy`](cli.md#odh-platform-tools-module-deploy) with `--config`.
+Supply `--platform-version` at generation or deploy time.
 
 Discovery is strict: the source must render exactly one CRD with a single
 served storage version (it supplies the module GVK and, lowercased, the
@@ -92,7 +97,7 @@ default name) and exactly one controller Deployment whose main container is
 the unique `manager` or the only regular container. Init containers require
 an explicit `--init-container` name. Value overrides passed with
 `--values-file`/`--values` are persisted in the generated `helm.values`, and
-`--related-images-file` copies only the image source names. See the
+`--related-images-file` saves the image source names and values. See the
 [CLI reference](cli.md#odh-platform-tools-module-generate) for flags,
 policies, and failure classes.
 
@@ -109,7 +114,10 @@ file.
 | `spec.instance.type` | Required GVK of the module CR |
 | `spec.manifests.format` | `helm` or `kustomize`; the other backend block must be absent |
 | `spec.manifests.helm.values` | Literal JSON values; no interpolation |
-| `spec.relatedImages` | Names of image sources to inject as environment variables. Values come from the process environment or the YAML file selected by `--related-images-file`. |
+| `spec.relatedImages` | Names of image sources to inject as environment variables |
+| `spec.deploy.namespace` | Default render and deploy namespace. An explicit deploy namespace takes precedence. |
+| `spec.deploy.platformVersion` | Platform version to use when deploy omits `--platform-version` |
+| `spec.deploy.imageValues` | Image source values keyed by name. An environment variable or deploy-time image file entry can override a saved value. |
 | `spec.controller.deployment.name` | Selects the controller Deployment; defaults to `metadata.name` |
 | `spec.controller.deployment.container` | Main container; `name` defaults to `manager` |
 | `spec.controller.deployment.container.image` | Literal or whole `{{VARIABLE}}` token; must resolve at deploy |
@@ -138,8 +146,8 @@ the status-write permission.
 - `module lint` validates offline; `module deploy` renders, injects images
   and platform config, installs the controller package, and records the
   resolved deployment settings in the live definition's
-  `status.deployment` — never in the authored `spec`; after the
-  instance is created separately, `module validate <name>` checks the
+  `status.deployment`. After the instance is created separately,
+  `module validate <name>` checks the
   running module read-only with automatic waiting, and
   `module undeploy <name>` removes the installation.
 

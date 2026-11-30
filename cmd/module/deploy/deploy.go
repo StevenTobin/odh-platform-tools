@@ -157,7 +157,7 @@ func NewDeployCommand(action Run, getter genericclioptions.RESTClientGetter) *co
 	flags.StringVar(&options.config, "config", "",
 		"local module definition file (required)")
 	flags.StringVar(&options.platformVersion, "platform-version", "",
-		"platform version, parsed once and shared by the platform config and deploy (required)")
+		"platform version override (required when absent from the definition)")
 	flags.StringVar(&options.relatedImagesFile, "related-images-file", "",
 		"YAML file of related image sources (no automatic discovery)")
 	flags.StringVar(&options.monitoringNamespace, "monitoring-namespace", "",
@@ -174,11 +174,6 @@ func NewDeployCommand(action Run, getter genericclioptions.RESTClientGetter) *co
 		"shared rollout wait budget when --wait is enabled; positive, and never extending the remaining --timeout")
 	flags.Var(&options.format, "output",
 		"report format: text or json (default text)")
-
-	if err := command.MarkFlagRequired("platform-version"); err != nil {
-		// Registration-time failure only: the flag was just added.
-		panic(err)
-	}
 
 	return command
 }
@@ -205,10 +200,16 @@ func (o deployOptions) execute(
 		)
 	} else if o.config == "" || source.IsURI(o.config) {
 		err = moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "--config requires a local definition file")
-	} else if namespace, namespaceErr := cluster.ResolveNamespace(getter); namespaceErr != nil {
+	} else if namespace, overridden, namespaceErr := cluster.ResolveNamespaceSelection(getter); namespaceErr != nil {
 		err = namespaceErr
 	} else {
-		result, err = action(command.Context(), getter, o.deployerOptions(namespace))
+		options := o.deployerOptions()
+		if overridden {
+			options.Namespace = namespace
+		} else {
+			options.ContextNamespace = namespace
+		}
+		result, err = action(command.Context(), getter, options)
 	}
 
 	category, code := classify(err)
@@ -246,11 +247,10 @@ func (o deployOptions) execute(
 	return &exit.Error{Code: code, Err: err}
 }
 
-func (o deployOptions) deployerOptions(namespace string) deployer.Options {
+func (o deployOptions) deployerOptions() deployer.Options {
 	return deployer.Options{
 		DefinitionFile:      o.config,
 		RelatedImagesFile:   o.relatedImagesFile,
-		Namespace:           namespace,
 		MonitoringNamespace: o.monitoringNamespace,
 		PlatformType:        o.platformType,
 		PlatformVersion:     o.platformVersion,

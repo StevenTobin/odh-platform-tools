@@ -79,16 +79,22 @@ func NewWithClient(client crclient.Client) *Connection {
 // ResolveNamespace uses the standard local kubeconfig resolution:
 // explicit override, context namespace, then default.
 func ResolveNamespace(getter genericclioptions.RESTClientGetter) (string, error) {
+	namespace, _, err := ResolveNamespaceSelection(getter)
+	return namespace, err
+}
+
+// ResolveNamespaceSelection also reports whether an explicit override supplied the namespace.
+func ResolveNamespaceSelection(getter genericclioptions.RESTClientGetter) (string, bool, error) {
 	if getter == nil {
-		return "", fmt.Errorf("resolving namespace: %w", errNilGetter)
+		return "", false, fmt.Errorf("resolving namespace: %w", errNilGetter)
 	}
 
-	namespace, _, err := getter.ToRawKubeConfigLoader().Namespace()
+	namespace, overridden, err := getter.ToRawKubeConfigLoader().Namespace()
 	if err != nil {
-		return "", fmt.Errorf("resolving namespace: %w", err)
+		return "", false, fmt.Errorf("resolving namespace: %w", err)
 	}
 
-	return namespace, nil
+	return namespace, overridden, nil
 }
 
 // Client returns the uncached controller-runtime client.

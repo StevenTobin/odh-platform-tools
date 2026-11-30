@@ -79,11 +79,13 @@ OUT="$(mktemp -d)"
 odh module generate \
   --source 'image://quay.io/org/controller:v1.2.3' \
   --init-container setup \
+  --deploy-namespace <namespace> \
+  --platform-version 2.19.0 \
   --related-images-file related-images.yaml \
   --output "$OUT/module.yaml"
 odh module lint --config "$OUT/module.yaml"
 odh module deploy --config "$OUT/module.yaml" \
-  --platform-version 2.19.0 --namespace <namespace> --wait
+  --wait
 ```
 
 
@@ -227,9 +229,9 @@ Two distinct image roles, easy to confuse:
   Generation copies it into the definition unchanged; deployment never
   rewrites it into a token.
 - Related images are operand images the controller deploys. The definition
-  records only their names in `spec.relatedImages`; their values are
-  resolved at deploy time, injected as `RELATED_IMAGE_*` environment
-  variables on the controller Deployment.
+  lists their names in `spec.relatedImages` and can supply values in
+  `spec.deploy.imageValues`. Deploy injects the values as
+  `RELATED_IMAGE_*` environment variables on the controller Deployment.
 
 Both generation and deploy accept `--related-images-file` with the same
 YAML shape:
@@ -240,12 +242,9 @@ relatedImages:
   value: quay.io/example/example-controller:v1.0.0
 ```
 
-Generation copies only the entry names — sorted and deduplicated — into the
-definition. Deploy resolves the names to values from that file and the
-process environment. A matching environment variable takes precedence over
-the file, and an explicitly empty variable masks its file value. Pass the
-same related-images file at generation and again at deploy so the deployed
-values match the names recorded in the definition.
+Generation copies the entry names and values into the definition.
+Deploy checks the process environment, an optional override file, then
+the saved values for each name.
 
 ## Onboarding path
 
@@ -262,6 +261,8 @@ OUT="$(mktemp -d)"
 odh module generate <source-dir> \
   --values image.fullRef=<controller-image> \
   --values namespace=<namespace> \
+  --deploy-namespace <namespace> \
+  --platform-version <semver> \
   --related-images-file <related-images.yaml> \
   --output "$OUT/module.yaml"
 ```
@@ -301,12 +302,9 @@ is active.
 ```sh
 odh module deploy \
   --config "$OUT/module.yaml" \
-  --platform-version <semver> \
-  --related-images-file <related-images.yaml> \
-  --namespace <namespace> \
   --wait
 
-kubectl apply --filename <instance-manifest.yaml>
+kubectl apply -f <instance-manifest.yaml>
 
 odh module validate <definition-name> \
   --timeout 120s
@@ -320,10 +318,9 @@ and waits automatically under its overall `--timeout`. See
 
 ## Cluster targeting and approval
 
-Deploy, mock, and validate inherit the standard kubeconfig, context,
-namespace, and auth flags from the root command with kubectl semantics:
-explicit flag, else the context's namespace, else `default`. Generation
-accepts and ignores them.
+Deploy, mock, and validate inherit the standard kubeconfig, context, and
+auth flags. Deploy and mock accept a namespace override. Deploy checks
+the override, the saved namespace, and then the kubeconfig context.
 
 Before any mutating command:
 

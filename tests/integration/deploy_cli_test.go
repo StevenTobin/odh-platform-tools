@@ -82,11 +82,8 @@ func TestCLIDeployHelp(t *testing.T) {
 	g.Expect(stderr.String()).To(BeEmpty())
 }
 
-// TestCLIDeployRequiresConfigAndPlatformVersion proves the required
-// flags are usage failures: exit code 2, no cluster contact. The
-// platform version is a command-line requirement, while the missing
-// module input — neither --source nor --config — fails inside the
-// invocation with its report written, classified invalid-options.
+// TestCLIDeployRequiresConfigAndPlatformVersion proves that omitting
+// the definition file or omitting a version from both inputs is a usage failure.
 func TestCLIDeployRequiresConfigAndPlatformVersion(t *testing.T) {
 	t.Parallel()
 
@@ -125,12 +122,15 @@ func TestCLIDeployRequiresConfigAndPlatformVersion(t *testing.T) {
 		t.Parallel()
 
 		g := NewWithT(t)
+		root := t.TempDir()
+		writeDeployHelmModule(t, root)
+		writeModuleFile(t, root, "kubeconfig", runKubeconfigYAML)
 
 		var stdout, stderr bytes.Buffer
 
 		command := exec.Command(cliBinary, "module", "deploy",
-			"--config", "/nonexistent/definition.yaml",
-			"--kubeconfig", "/nonexistent/kubeconfig")
+			"--config", filepath.Join(root, "definition.yaml"),
+			"--kubeconfig", filepath.Join(root, "kubeconfig"))
 		command.Stdout = &stdout
 		command.Stderr = &stderr
 
@@ -145,8 +145,8 @@ func TestCLIDeployRequiresConfigAndPlatformVersion(t *testing.T) {
 		}
 
 		g.Expect(exitCode).To(Equal(deploy.ExitUsage))
-		g.Expect(stdout.String()).To(BeEmpty())
-		g.Expect(stderr.String()).To(ContainSubstring(`"platform-version"`))
+		g.Expect(stdout.String()).To(ContainSubstring("PlatformVersion is required"))
+		g.Expect(stderr.String()).To(ContainSubstring(deploy.FailureInvalidOptions))
 	})
 }
 

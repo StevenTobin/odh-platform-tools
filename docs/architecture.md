@@ -90,7 +90,7 @@ reloading it yields the definition the generator validated.
 ## deploy pipeline
 
 ```
-load    read the local definition and resolve related images
+load    read the local definition and resolve deploy settings and image values
 render  render in the deployment namespace and adapt the payload
 apply   publish the definition, clear its previous deployment record,
         apply the payload, then write the completed settings record

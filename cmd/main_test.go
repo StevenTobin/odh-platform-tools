@@ -439,12 +439,12 @@ func TestRootCommandDeployForwardsStandardGetterAndContext(t *testing.T) {
 
 	// Exactly one deploy action call, with the caller's context, the
 	// root's standard getter, and the kubeconfig context's namespace
-	// resolved into the options.
+	// available as the fallback.
 	g.Expect(runRecorder.calls).To(Equal(1))
 	g.Expect(runRecorder.contexts).To(HaveLen(1))
 	g.Expect(runRecorder.contexts[0]).To(Equal(ctx))
 	g.Expect(runRecorder.options).To(HaveLen(1))
-	g.Expect(runRecorder.options[0].Namespace).To(Equal("run-namespace"))
+	g.Expect(runRecorder.options[0].ContextNamespace).To(Equal("run-namespace"))
 
 	g.Expect(lintRecorder.calls).To(Equal(0))
 }
