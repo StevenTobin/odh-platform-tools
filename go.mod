@@ -13,8 +13,8 @@ require (
 	github.com/k8s-manifest-kit/renderer-kustomize v0.1.1-0.20261102100310-2671a7211940
 	github.com/lburgazzoli/gomega-matchers v0.6.1-0.20261030191553-1e92fbfadfd1
 	github.com/onsi/gomega v1.44.0
-	github.com/opendatahub-io/odh-platform-utilities/framework v0.2.1-0.20261021162150-201e66e4e90a
-	github.com/opendatahub-io/odh-platform-utilities/framework/testing v0.0.0-00010101000000-000000000000
+	github.com/opendatahub-io/odh-platform-utilities/framework v0.8.0
+	github.com/opendatahub-io/odh-platform-utilities/framework/testing v0.0.0-20261204114227-e3dbeec54938
 	github.com/operator-framework/api v0.42.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
@@ -159,5 +159,3 @@ require (
 )
 
 replace k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad
-
-replace github.com/opendatahub-io/odh-platform-utilities/framework/testing => ../odh-platform-utilities/framework/testing
