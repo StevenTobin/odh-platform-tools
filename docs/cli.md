@@ -127,8 +127,15 @@ Renders and validates the controller package described by a local module
 definition. The definition can point to local manifests or a pinned Git tree.
 
 ```
-odh-platform-tools module lint --config <definition.yaml> [--timeout 5m] [--output text|json]
+odh-platform-tools module lint --config <definition.yaml> [--nudge-file <release-nudge.yaml>] [--related-images-file <related-images.yaml>] [--timeout 5m] [--output text|json]
 ```
+
+When both image files are supplied, lint verifies that every name in the
+human-maintained `related-images.yaml` has a nonempty entry in the
+automatically maintained nudge map. Extra nudge entries are allowed. If only
+one file is supplied, lint logs that related-image checking was skipped and
+continues with manifest linting. Missing expected names fail lint before
+rendering.
 
 The report includes status (`pass`, `findings`, or `failed`), diagnostics,
 and a classified failure when execution fails. Error-severity findings exit 1.
