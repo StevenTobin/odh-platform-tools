@@ -44,11 +44,19 @@ type Options struct {
 	// DefinitionFile names the local module definition.
 	DefinitionFile string
 
+	// InstanceFile names the optional local module instance to apply after the
+	// controller package. Empty preserves controller-only deployment behavior.
+	InstanceFile string
+
 	// SourceResolver acquires pinned manifest trees.
 	SourceResolver *source.Resolver
 
-	// RelatedImagesFile selects a YAML file that overrides the definition's image values.
+	// RelatedImagesFile selects a YAML file that names or overrides related images.
 	RelatedImagesFile string
+
+	// NudgeFile selects an automatically maintained raw image-name map. When set,
+	// each name in RelatedImagesFile is resolved from this map before injection.
+	NudgeFile string
 
 	// Namespace overrides the definition and context namespaces.
 	Namespace string

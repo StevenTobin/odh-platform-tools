@@ -150,7 +150,8 @@ type DeploymentDefaults struct {
 	ImageValues map[string]string `json:"imageValues,omitempty"`
 }
 
-// Instance describes the module CR identity. This tool does not create the CR.
+// Instance describes the module CR identity. Deploy applies the optional
+// instance fixture supplied to module deploy.
 type Instance struct {
 	// Name defaults to metadata.name when empty.
 	//

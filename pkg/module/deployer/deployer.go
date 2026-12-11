@@ -45,6 +45,7 @@ type Deployer struct {
 	client  crclient.Client
 
 	definition *toolApi.PlatformModuleDefinition
+	instance   *unstructured.Unstructured
 	images     map[string]string
 	release    api.Release
 
@@ -116,7 +117,12 @@ func (r *Deployer) load(ctx context.Context) error {
 		)
 	}
 
-	snapshot, err := images.Snapshot(r.options.RelatedImagesFile, definition)
+	var snapshot map[string]string
+	if r.options.NudgeFile != "" {
+		snapshot, err = images.SnapshotWithNudge(r.options.RelatedImagesFile, r.options.NudgeFile, definition)
+	} else {
+		snapshot, err = images.Snapshot(r.options.RelatedImagesFile, definition)
+	}
 	if err != nil {
 		return err
 	}
@@ -126,6 +132,12 @@ func (r *Deployer) load(ctx context.Context) error {
 		Version: version.OperatorVersion{Version: parsed},
 	}
 	r.definition = &definition
+	if r.options.InstanceFile != "" {
+		r.instance, err = loadInstance(r.options.InstanceFile, &definition)
+		if err != nil {
+			return err
+		}
+	}
 	r.images = snapshot
 
 	return nil
@@ -191,6 +203,9 @@ func (r *Deployer) deploy(ctx context.Context) error {
 		return err
 	}
 	if err := r.applyResources(ctx); err != nil {
+		return err
+	}
+	if err := r.applyInstance(ctx); err != nil {
 		return err
 	}
 	r.applied = true

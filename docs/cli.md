@@ -127,8 +127,15 @@ Renders and validates the controller package described by a local module
 definition. The definition can point to local manifests or a pinned Git tree.
 
 ```
-odh-platform-tools module lint --config <definition.yaml> [--nudge-file <release-nudge.yaml>] [--related-images-file <related-images.yaml>] [--timeout 5m] [--output text|json]
+odh-platform-tools module lint [--config <definition.yaml> | --config-dir <directory>] [--nudge-file <release-nudge.yaml>] [--related-images-file <related-images.yaml>] [--timeout 5m] [--output text|json]
 ```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--config` | — | Local module definition file; use `--config-dir` to discover `module.yaml` |
+| `--config-dir` | — | Directory for conventional `module.yaml`, `instance.yaml`, and `related-images.yaml` files; a root `release-nudge.yaml` is discovered when present |
+| `--nudge-file` | — | Automatically maintained nudge YAML; pass a repository-root path explicitly when needed |
+| `--related-images-file` | — | Human-maintained related-image names |
 
 When both image files are supplied, lint verifies that every name in the
 human-maintained `related-images.yaml` has a nonempty entry in the
@@ -142,20 +149,30 @@ and a classified failure when execution fails. Error-severity findings exit 1.
 
 ## odh-platform-tools module deploy
 
-Loads a local definition, renders its manifests in the target namespace,
-and applies the controller package. Apply the module instance separately.
+Loads a local definition, resolves image sources, renders its manifests in the
+target namespace, and applies the controller package. When an instance file is
+provided explicitly or discovered in `--config-dir`, it also applies that module
+instance after the controller package. Without an instance file, deployment
+retains controller-only behavior.
 
 ```
 odh-platform-tools module deploy \
-  --config <definition.yaml> \
+  [--config <definition.yaml> | --module <definition.yaml> | --config-dir <directory>] \
+  [--instance <instance.yaml>] \
+  [--nudge-file <release-nudge.yaml> \
+   --related-images-file <related-images.yaml>] \
   [--wait]
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config` | — | Local module definition file (required) |
+| `--config` | — | Local module definition file; use `--config-dir` to discover `module.yaml` |
+| `--module` | — | Alias for `--config` |
+| `--instance` | — | Local module instance file; with `--config-dir`, defaults to `instance.yaml` when present |
+| `--config-dir` | — | Directory for conventional `module.yaml`, `instance.yaml`, and `related-images.yaml` files; a root `release-nudge.yaml` is discovered when present |
 | `--platform-version` | `spec.deploy.platformVersion` | Platform version override. Required when absent from the definition. |
-| `--related-images-file` | — | YAML file that overrides image values saved in the definition |
+| `--nudge-file` | — | Raw nudge YAML; resolves each name from `--related-images-file` before injection |
+| `--related-images-file` | — | YAML file of related-image names or values; with `--nudge-file`, omitted names come from the definition |
 | `--monitoring-namespace` | — | Injected as `MONITORING_NAMESPACE` |
 | `--platform-type` | `OpenDataHub` | Injected as `ODH_MODULE_OPERATOR_PLATFORM_TYPE` |
 | `--field-manager` | `platform.opendatahub.io` | SSA field manager (≤63 chars, label value) |
@@ -167,8 +184,11 @@ odh-platform-tools module deploy \
 The deploy namespace comes from `--namespace`, then `spec.deploy.namespace`,
 then the selected kubeconfig context, which falls back to `default`.
 
-When the definition supplies a platform version, `--config` alone is
-sufficient. Deploy reads any saved image values from the definition.
+When the definition supplies a platform version, `--config` or `--module` alone
+is sufficient for controller-only deployment. If `--instance` is supplied, or
+`--config-dir` discovers `instance.yaml`, deploy also applies the module CR after
+the controller package. Explicit file flags take precedence over conventional
+files discovered from `--config-dir`.
 
 Report: status (`applied` | `failed`), confirmed owner identity, attempted
 and completed stages, `applyCompleted`, wait state, and classified
@@ -198,6 +218,14 @@ subresource. Serialize deploy and undeploy on each development cluster.
 `--related-images-file` accepts YAML regardless of the file name extension.
 This is a breaking change for existing dotenv files. Convert assignments to
 entries under `relatedImages`.
+
+When `--nudge-file` is supplied, it is a raw mapping from image variable names
+to pullspecs. If `--related-images-file` is also supplied, deploy validates and
+resolves those names. If it is omitted, deploy uses `spec.relatedImages` from
+the definition as the expected name set. In both cases, the nudge value is
+used when injecting the Deployment environment. Environment variables still
+take precedence. Extra nudge entries are allowed because one nudge file may
+serve multiple modules. No pre-generated values file is required for deploy.
 
 ```yaml
 relatedImages:
@@ -542,7 +570,7 @@ timeout.
 
 ```sh
 odh-platform-tools module test \
-  --config <definition.yaml> \
+  [--config <definition.yaml> | --config-dir <directory>] \
   --instance <instance.yaml> \
   --related-images-file <related-images.yaml> \
   --expected-platform-version <semver> \
@@ -553,7 +581,8 @@ odh-platform-tools module test \
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config` | — | Module definition file (required) |
+| `--config` | — | Module definition file; use `--config-dir` to discover `module.yaml` |
+| `--config-dir` | — | Directory for conventional `module.yaml`, `instance.yaml`, and `related-images.yaml` files |
 | `--instance` | existing-instance mode | Exactly one cluster-scoped fixture matching the definition GVK and name; enables test-owned mode |
 | `--related-images-file` | saved definition and environment | Optional current related-image overrides used for exact deployment-fidelity checks |
 | `--expected-platform-version` | current ConfigMap value | Expected normalized `data.platformVersion`; when omitted, the current platform ConfigMap value supplies the shared runner expectation |

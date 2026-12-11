@@ -27,11 +27,14 @@ Each command is one separate step:
    contacting a cluster.
 2. `module lint` renders the definition and checks the package, without
    contacting a cluster.
-3. `module deploy` installs the controller package on a cluster. It never
-   creates the module instance.
-4. `module test --instance <manifest>` creates an exclusively owned instance,
-   verifies deployment fidelity and the strict platform contract, runs any
-   explicitly requested probes, and removes only that instance.
+3. `module deploy` installs the controller package on a cluster and, when
+   given `--instance` or a discovered `config-dir/instance.yaml`, creates the
+   module instance as part of the deployment simulation.
+4. `module test --instance <manifest>` creates an exclusively owned temporary
+   instance, verifies deployment fidelity and the strict platform contract,
+   runs any explicitly requested probes, and removes only that instance. When
+   run without `--instance`, it checks an already-created instance without
+   creating or deleting it.
 5. `module validate` remains the read-only check for an already-running module.
 
 `module mock` is off this path: it runs a status-only test controller for a
@@ -304,20 +307,21 @@ is active.
 ```sh
 odh module deploy \
   --config "$OUT/module.yaml" \
+  --instance "$OUT/instance.yaml" \
   --wait
-
-kubectl apply -f <instance-manifest.yaml>
 
 odh module validate <definition-name> \
   --timeout 120s
 ```
 
-`deploy` publishes the definition owner and applies the controller package;
-`--wait` waits for the controller Deployment rollout. Deploy never creates the
-module instance. `test --instance` creates an exclusively owned fixture, runs
+`deploy` publishes the definition owner, applies the controller package, and
+applies the instance when `--instance` or a discovered `instance.yaml` is
+provided. `--wait` waits for the controller Deployment rollout. `test
+--instance` creates an exclusively owned temporary fixture, runs
 deployment-fidelity and strict contract checks plus opt-in probes, and removes
-only that fixture. `validate` is read-only and waits automatically under its
-overall `--timeout`. See [deploy](module/deploy.md) and
+only that fixture. Running `test` without `--instance` checks an already-created
+instance without creating or deleting it. `validate` is read-only and waits
+automatically under its overall `--timeout`. See [deploy](module/deploy.md) and
 [validate](module/validate.md).
 
 ## Cluster targeting and approval

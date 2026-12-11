@@ -61,13 +61,9 @@ func load(path string, keys []string, defaults map[string]string) (map[string]st
 // nudge entries are allowed because a release nudge file can cover multiple
 // modules.
 func ValidateNudgeCoverage(nudgePath, relatedImagesPath string) error {
-	nudgeData, err := os.ReadFile(nudgePath)
+	nudge, err := loadNudge(nudgePath)
 	if err != nil {
-		return imageFileFailure(nudgePath, err)
-	}
-	var nudge map[string]string
-	if err := yaml.Unmarshal(nudgeData, &nudge); err != nil {
-		return imageFileFailure(nudgePath, err)
+		return err
 	}
 
 	var related api.RelatedImagesConfig
@@ -76,7 +72,7 @@ func ValidateNudgeCoverage(nudgePath, relatedImagesPath string) error {
 	}
 
 	seen := make(map[string]struct{}, len(related.RelatedImages))
-	missing := make([]string, 0)
+	names := make([]string, 0, len(related.RelatedImages))
 	for _, entry := range related.RelatedImages {
 		name := strings.TrimSpace(entry.Name)
 		if name == "" {
@@ -88,12 +84,19 @@ func ValidateNudgeCoverage(nudgePath, relatedImagesPath string) error {
 				fmt.Sprintf("related images file %s contains duplicate image name %q", relatedImagesPath, name))
 		}
 		seen[name] = struct{}{}
+		names = append(names, name)
+	}
 
+	return validateNudgeNames(nudgePath, nudge, names)
+}
+
+func validateNudgeNames(nudgePath string, nudge map[string]string, names []string) error {
+	missing := make([]string, 0)
+	for _, name := range names {
 		if strings.TrimSpace(nudge[name]) == "" {
 			missing = append(missing, name)
 		}
 	}
-
 	if len(missing) == 0 {
 		return nil
 	}
@@ -102,10 +105,67 @@ func ValidateNudgeCoverage(nudgePath, relatedImagesPath string) error {
 		fmt.Sprintf("related images missing from nudge file %s: %s", nudgePath, strings.Join(missing, ", ")))
 }
 
+func loadNudge(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, imageFileFailure(path, err)
+	}
+	var nudge map[string]string
+	if err := yaml.Unmarshal(data, &nudge); err != nil {
+		return nil, imageFileFailure(path, err)
+	}
+	return nudge, nil
+}
+
 // Snapshot resolves related images and tokens in both controller image fields.
 // Only RelatedImages controls which values are injected as environment variables.
 func Snapshot(path string, definition toolApi.PlatformModuleDefinition) (map[string]string, error) {
 	return load(path, snapshotKeys(definition), definition.Spec.Deploy.ImageValues)
+}
+
+// SnapshotWithNudge resolves each related-image name from the raw nudge map,
+// while retaining definition image values for controller tokens. Environment
+// variables still take precedence over both file sources.
+func SnapshotWithNudge(relatedImagesPath, nudgePath string, definition toolApi.PlatformModuleDefinition) (map[string]string, error) {
+	nudge, err := loadNudge(nudgePath)
+	if err != nil {
+		return nil, err
+	}
+
+	names := append([]string(nil), definition.Spec.RelatedImages...)
+	if relatedImagesPath != "" {
+		if err := ValidateNudgeCoverage(nudgePath, relatedImagesPath); err != nil {
+			return nil, err
+		}
+		var related api.RelatedImagesConfig
+		if err := config.LoadFromPath(relatedImagesPath, &related); err != nil {
+			return nil, imageFileFailure(relatedImagesPath, err)
+		}
+		names = names[:0]
+		for _, entry := range related.RelatedImages {
+			names = append(names, strings.TrimSpace(entry.Name))
+		}
+	} else if err := validateNudgeNames(nudgePath, nudge, names); err != nil {
+		return nil, err
+	}
+
+	values := maps.Clone(definition.Spec.Deploy.ImageValues)
+	if values == nil {
+		values = make(map[string]string)
+	}
+	if relatedImagesPath != "" {
+		for _, name := range names {
+			values[name] = nudge[name]
+		}
+	} else {
+		for _, name := range snapshotKeys(definition) {
+			if value := nudge[name]; value != "" {
+				values[name] = value
+			}
+		}
+	}
+
+	return resolveSources(values, snapshotKeys(definition)), nil
 }
 
 // snapshotKeys collects the names a snapshot resolves: the definition's

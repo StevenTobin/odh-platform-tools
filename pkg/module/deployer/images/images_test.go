@@ -604,6 +604,37 @@ func TestSnapshotSelectsDeclaredAndContainerKeys(t *testing.T) {
 // only when it exists and its image is a whole-token reference: an
 // absent container block and a literal image both snapshot only the
 // declared related images.
+func TestSnapshotWithNudgeResolvesNamesFromRawMap(t *testing.T) {
+	unsetEnv(t, "RELATED_IMAGE_OPERAND", "RELATED_IMAGE_CONTROLLER")
+
+	g := NewWithT(t)
+	definition := snapshotDefinition([]string{"RELATED_IMAGE_OPERAND"}, "{{RELATED_IMAGE_CONTROLLER}}")
+	related := writeSources(t, "related-images.yaml", "relatedImages:\n- name: RELATED_IMAGE_CONTROLLER\n  value: stale\n- name: RELATED_IMAGE_OPERAND\n  value: stale\n")
+	nudge := writeSources(t, "release-nudge.yaml", nudgeYAML)
+
+	values, err := SnapshotWithNudge(related, nudge, definition)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(values).To(Equal(map[string]string{
+		"RELATED_IMAGE_CONTROLLER": "quay.io/example/controller@sha256:controller",
+		"RELATED_IMAGE_OPERAND":    "quay.io/example/operand@sha256:operand",
+	}))
+}
+
+func TestSnapshotWithNudgeUsesDefinitionNamesWithoutRelatedFile(t *testing.T) {
+	unsetEnv(t, "RELATED_IMAGE_OPERAND", "RELATED_IMAGE_CONTROLLER")
+
+	g := NewWithT(t)
+	definition := snapshotDefinition([]string{"RELATED_IMAGE_OPERAND"}, "{{RELATED_IMAGE_CONTROLLER}}")
+	nudge := writeSources(t, "release-nudge.yaml", nudgeYAML)
+
+	values, err := SnapshotWithNudge("", nudge, definition)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(values).To(Equal(map[string]string{
+		"RELATED_IMAGE_CONTROLLER": "quay.io/example/controller@sha256:controller",
+		"RELATED_IMAGE_OPERAND":    "quay.io/example/operand@sha256:operand",
+	}))
+}
+
 func TestSnapshotContainerCases(t *testing.T) {
 	unsetEnv(t, "RELATED_IMAGE_OPERAND")
 

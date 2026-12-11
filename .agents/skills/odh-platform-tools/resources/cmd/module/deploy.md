@@ -3,9 +3,11 @@
 `module deploy` is the one-shot live installer: it loads one
 `PlatformModuleDefinition`, renders its Helm or Kustomize backend,
 injects images and platform configuration, publishes the definition
-owner, and applies the rendered controller package to one cluster.
-It never creates the module custom resource (the instance) — that is
-applied separately after deploy.
+owner, and applies the rendered controller package to one cluster. When
+`--instance` is supplied, it also validates and applies the module custom
+resource after the controller package. With `--config-dir`, `instance.yaml`
+is discovered and applied when present; without an instance file, deploy
+retains controller-only behavior.
 
 This recipe writes to a cluster. Shared setup, the pinned `go run`
 invocation, connection-safety rules, and the `ODH_TOOLS_REF` pin are
@@ -22,7 +24,7 @@ defined in [the module onboarding](../module.md); read it first.
 - The target namespace must already exist. Deploy does not create it.
 - Prerequisite APIs the package depends on (for example cert-manager)
   must already be installed — deploy applies only what the definition
-  renders plus the definition owner and platform ConfigMap.
+  renders plus the definition owner, platform ConfigMap, and optional instance.
 - RBAC for the invoking identity. Applies are server-side applies, so
   the required verbs are `get`, `create`, and `patch` — never only
   `create`/`update`: CRD establishment polling gets the
@@ -53,6 +55,7 @@ while the tools iterate without releases):
 go run "github.com/lburgazzoli/odh-platform-tools/cmd@${ODH_TOOLS_REF:?pin ODH_TOOLS_REF}" \
   module deploy \
   --config <definition.yaml> \
+  --instance <instance.yaml> \
   --kubeconfig <kubeconfig> \
   --context <context> \
   --wait
@@ -67,7 +70,9 @@ Key flags:
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--config` | required | Local module definition file |
+| `--config` / `--module` | required unless `--config-dir` is used | Local module definition file |
+| `--instance` | — | Local module instance file; with `--config-dir`, defaults to `instance.yaml` when present |
+| `--config-dir` | — | Directory discovering `module.yaml`, `instance.yaml`, and `related-images.yaml` |
 | `--platform-version` | `spec.deploy.platformVersion` | Platform semantic version override. Required if the definition omits it. |
 | `--related-images-file` | — | YAML file overriding saved image values |
 | `--wait` | `false` | Wait for the controller Deployment rollout after apply |
@@ -120,7 +125,11 @@ In order:
      identity is merged: its data is preserved except
      platform-managed cert-manager keys, which are removed.
 
-Both passes use Server-Side Apply under `--field-manager` with forced
+3. **Optional module instance.** When an instance file is supplied,
+   deploy validates its GVK, name, cluster scope, and absence of
+   server-owned metadata, then applies it after the rendered package.
+
+All passes use Server-Side Apply under `--field-manager` with forced
 ownership. The default manager is `platform.opendatahub.io`; a custom
 one must be a nonempty Kubernetes label value of at most 63
 characters.

@@ -28,6 +28,7 @@ import (
 
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/configdir"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/util/exit"
 	moduletck "github.com/opendatahub-io/odh-platform-utilities/framework/testing/module"
@@ -96,6 +97,7 @@ type commandOptions struct {
 	diagnosticsDirectory        string
 	junitOutput                 string
 	format                      outputFormat
+	configDir                   string
 }
 
 // NewTestCommand binds TCK flags to action. Parent command wiring is
@@ -114,7 +116,9 @@ func NewTestCommand(action Run, getter genericclioptions.RESTClientGetter) *cobr
 	}
 
 	flags := command.Flags()
-	flags.StringVar(&options.config, "config", "", "module definition file (required)")
+	flags.StringVar(&options.config, "config", "", "module definition file (required unless --config-dir is used)")
+	flags.StringVar(&options.configDir, "config-dir", "",
+		"directory containing conventional module.yaml, instance.yaml, and related-images.yaml files")
 	flags.StringVar(&options.instance, "instance", "", "optional single-object instance manifest; enables test-owned mode")
 	flags.StringVar(&options.relatedImagesFile, "related-images-file", "",
 		"YAML file of related image sources used for exact deployment-fidelity checks")
@@ -136,9 +140,6 @@ func NewTestCommand(action Run, getter genericclioptions.RESTClientGetter) *cobr
 	flags.StringVar(&options.junitOutput, "junit-output", "", "optional JUnit XML report file")
 	flags.Var(&options.format, "output", "report format: text or json (default text)")
 
-	if err := command.MarkFlagRequired("config"); err != nil {
-		panic(err)
-	}
 	return command
 }
 
@@ -147,6 +148,11 @@ func (o commandOptions) execute(
 	action Run,
 	getter genericclioptions.RESTClientGetter,
 ) error {
+	paths := configdir.Resolve(o.configDir, o.config, o.instance, o.relatedImagesFile, "")
+	o.config = paths.DefinitionFile
+	o.instance = paths.InstanceFile
+	o.relatedImagesFile = paths.RelatedImagesFile
+
 	probes := make([]Probe, 0, len(o.probes))
 	for _, probe := range o.probes {
 		probes = append(probes, Probe(probe))
