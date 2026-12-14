@@ -11,6 +11,7 @@ import (
 
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/configdir"
 	deployer "github.com/lburgazzoli/odh-platform-tools/pkg/module/deployer"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/deployer/cluster"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
@@ -89,6 +90,7 @@ const (
 	FailureCancelled      = "cancelled"
 	FailureInvalidOptions = "invalid-options"
 	FailureDefinition     = "definition"
+	FailureInstance       = "instance"
 	FailureImageFile      = "image-file"
 	FailureSourceInput    = "source-input"
 	FailureSourceAccess   = "source-access"
@@ -106,6 +108,8 @@ func classify(err error) (string, int) {
 		return FailureInvalidOptions, ExitUsage
 	case errors.Is(err, moduleerrors.ErrInvalidDefinition):
 		return FailureDefinition, ExitUsage
+	case errors.Is(err, moduleerrors.ErrInvalidInstance):
+		return FailureInstance, ExitUsage
 	case errors.Is(err, moduleerrors.ErrInvalidSourceInput),
 		errors.Is(err, moduleerrors.ErrSourceMetadataMissing):
 		return FailureSourceInput, ExitUsage
@@ -122,7 +126,10 @@ func classify(err error) (string, int) {
 // execution.
 type deployOptions struct {
 	config              string
+	module              string
+	instance            string
 	platformVersion     string
+	nudgeFile           string
 	relatedImagesFile   string
 	monitoringNamespace string
 	platformType        string
@@ -131,6 +138,7 @@ type deployOptions struct {
 	wait                bool
 	waitTimeout         time.Duration
 	format              outputFormat
+	configDir           string
 }
 
 // NewDeployCommand binds flags to the supplied action and formats its result.
@@ -155,11 +163,19 @@ func NewDeployCommand(action Run, getter genericclioptions.RESTClientGetter) *co
 
 	flags := command.Flags()
 	flags.StringVar(&options.config, "config", "",
-		"local module definition file (required)")
+		"local module definition file (required unless --config-dir is used)")
+	flags.StringVar(&options.module, "module", "",
+		"alias for --config")
+	flags.StringVar(&options.instance, "instance", "",
+		"local module instance file; with --config-dir defaults to instance.yaml when present")
+	flags.StringVar(&options.configDir, "config-dir", "",
+		"directory containing conventional module.yaml, instance.yaml, and related-images.yaml files; root release-nudge.yaml is discovered when present")
 	flags.StringVar(&options.platformVersion, "platform-version", "",
 		"platform version override (required when absent from the definition)")
+	flags.StringVar(&options.nudgeFile, "nudge-file", "",
+		"raw nudge YAML; resolves names from --related-images-file before injection")
 	flags.StringVar(&options.relatedImagesFile, "related-images-file", "",
-		"YAML file of related image sources (no automatic discovery)")
+		"YAML file of related image names or values; defaults to definition names with --nudge-file")
 	flags.StringVar(&options.monitoringNamespace, "monitoring-namespace", "",
 		"monitoring namespace injected as MONITORING_NAMESPACE")
 	flags.StringVar(&options.platformType, "platform-type", "",
@@ -183,33 +199,51 @@ func (o deployOptions) execute(
 	action Run,
 	getter genericclioptions.RESTClientGetter,
 ) error {
-	identity := o.config
-	if source.IsURI(o.config) {
-		identity = source.SafeDisplay(o.config)
-	}
-
 	var result deployer.Result
 
 	var err error
+	if o.config != "" && o.module != "" && o.config != o.module {
+		err = moduleerrors.New(moduleerrors.ErrInvalidDeployOptions,
+			"invalid deploy options: --config and --module identify different files")
+	} else {
+		if o.config == "" {
+			o.config = o.module
+		}
+		paths := configdir.Resolve(o.configDir, o.config, o.instance, o.relatedImagesFile, o.nudgeFile)
+		o.config = paths.DefinitionFile
+		o.instance = paths.InstanceFile
+		o.relatedImagesFile = paths.RelatedImagesFile
+		o.nudgeFile = paths.NudgeFile
+	}
+
+	identity := o.config
+	if source.IsURI(identity) {
+		identity = source.SafeDisplay(identity)
+	}
 
 	// An empty flag is explicit invalid input; the Go API treats empty as default.
-	if o.fieldManager == "" {
-		err = moduleerrors.New(
-			moduleerrors.ErrInvalidDeployOptions,
-			"invalid deploy options: FieldManager must not be empty",
-		)
-	} else if o.config == "" || source.IsURI(o.config) {
-		err = moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "--config requires a local definition file")
-	} else if namespace, overridden, namespaceErr := cluster.ResolveNamespaceSelection(getter); namespaceErr != nil {
-		err = namespaceErr
-	} else {
-		options := o.deployerOptions()
-		if overridden {
-			options.Namespace = namespace
+	if err == nil {
+		if o.config == "" {
+			err = moduleerrors.New(moduleerrors.ErrInvalidDeployOptions,
+				"invalid deploy options: --config or --config-dir is required")
+		} else if o.fieldManager == "" {
+			err = moduleerrors.New(
+				moduleerrors.ErrInvalidDeployOptions,
+				"invalid deploy options: FieldManager must not be empty",
+			)
+		} else if o.config == "" || source.IsURI(o.config) {
+			err = moduleerrors.New(moduleerrors.ErrInvalidDeployOptions, "--config requires a local definition file")
+		} else if namespace, overridden, namespaceErr := cluster.ResolveNamespaceSelection(getter); namespaceErr != nil {
+			err = namespaceErr
 		} else {
-			options.ContextNamespace = namespace
+			options := o.deployerOptions()
+			if overridden {
+				options.Namespace = namespace
+			} else {
+				options.ContextNamespace = namespace
+			}
+			result, err = action(command.Context(), getter, options)
 		}
-		result, err = action(command.Context(), getter, options)
 	}
 
 	category, code := classify(err)
@@ -250,6 +284,8 @@ func (o deployOptions) execute(
 func (o deployOptions) deployerOptions() deployer.Options {
 	return deployer.Options{
 		DefinitionFile:      o.config,
+		InstanceFile:        o.instance,
+		NudgeFile:           o.nudgeFile,
 		RelatedImagesFile:   o.relatedImagesFile,
 		MonitoringNamespace: o.monitoringNamespace,
 		PlatformType:        o.platformType,

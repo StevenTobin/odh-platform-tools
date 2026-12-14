@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	toolApi "github.com/lburgazzoli/odh-platform-tools/pkg/module/api/v1alpha1"
+	"github.com/lburgazzoli/odh-platform-tools/pkg/module/configdir"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/deployer/images"
 	moduleerrors "github.com/lburgazzoli/odh-platform-tools/pkg/module/errors"
 	"github.com/lburgazzoli/odh-platform-tools/pkg/module/linter"
@@ -102,6 +103,7 @@ type lintOptions struct {
 	relatedImagesFile string
 	format            outputFormat
 	timeout           time.Duration
+	configDir         string
 }
 
 // NewLintCommand binds flags to the supplied actions and formats their result.
@@ -125,7 +127,9 @@ func NewLintCommand(run Run) *cobra.Command {
 
 	flags := command.Flags()
 	flags.StringVar(&options.config, "config", "",
-		"local module definition file (required)")
+		"local module definition file (required unless --config-dir is used)")
+	flags.StringVar(&options.configDir, "config-dir", "",
+		"directory containing conventional module.yaml, instance.yaml, and related-images.yaml files; root release-nudge.yaml is discovered when present")
 	flags.StringVar(&options.nudgeFile, "nudge-file", "",
 		"automatically maintained nudge YAML; checked with --related-images-file when both are provided")
 	flags.StringVar(&options.relatedImagesFile, "related-images-file", "",
@@ -135,19 +139,25 @@ func NewLintCommand(run Run) *cobra.Command {
 	flags.DurationVar(&options.timeout, "timeout", DefaultTimeout,
 		"overall invocation budget, including acquisition, and rendering; positive, and shortened by any earlier caller deadline")
 
-	if err := command.MarkFlagRequired("config"); err != nil {
-		panic(err)
-	}
-
 	return command
 }
 
 func (o lintOptions) execute(command *cobra.Command, run Run) error {
+	resolved := configdir.Resolve(o.configDir, o.config, "", o.relatedImagesFile, o.nudgeFile)
+	o.config = resolved.DefinitionFile
+	o.relatedImagesFile = resolved.RelatedImagesFile
+	o.nudgeFile = resolved.NudgeFile
+
 	if o.timeout <= 0 {
 		return moduleerrors.New(
 			moduleerrors.ErrInvalidLintOptions,
 			fmt.Sprintf("invalid lint options: --timeout must be positive, got %s", o.timeout),
 		)
+	}
+
+	if o.config == "" {
+		return moduleerrors.New(moduleerrors.ErrInvalidLintOptions,
+			"invalid lint options: --config or --config-dir is required")
 	}
 
 	identity := source.SafeDisplay(o.config)

@@ -170,8 +170,10 @@ func TestDeployHelpDescribesRelatedImagesFile(t *testing.T) {
 
 	g.Expect(command.ExecuteContext(t.Context())).To(Succeed())
 	g.Expect(stdout.String()).To(SatisfyAll(
+		ContainSubstring("--module"),
+		ContainSubstring("--instance"),
 		ContainSubstring("--related-images-file"),
-		ContainSubstring("YAML file of related image sources (no automatic discovery)"),
+		ContainSubstring("YAML file of related image names or values; defaults to definition names with --nudge-file"),
 	))
 	g.Expect(recorder.calls).To(BeZero())
 }
@@ -196,7 +198,9 @@ func TestDeployCommandForwardsOptionsContextAndGetter(t *testing.T) {
 	command.SetErr(&stderr)
 	command.SetArgs([]string{
 		"--config", "/work/modules/synthetic/definition.yaml",
+		"--instance", "/work/modules/synthetic/instance.yaml",
 		"--platform-version", "v2.19.0+dev",
+		"--nudge-file", "/work/release-nudge.yaml",
 		"--related-images-file", "/work/related-images.yaml",
 		"--monitoring-namespace", "monitoring",
 		"--platform-type", "OpenDataHub",
@@ -217,6 +221,8 @@ func TestDeployCommandForwardsOptionsContextAndGetter(t *testing.T) {
 	g.Expect(recorder.calls).To(Equal(1))
 	g.Expect(recorder.options).To(Equal([]deployer.Options{{
 		DefinitionFile:      "/work/modules/synthetic/definition.yaml",
+		InstanceFile:        "/work/modules/synthetic/instance.yaml",
+		NudgeFile:           "/work/release-nudge.yaml",
 		RelatedImagesFile:   "/work/related-images.yaml",
 		Namespace:           "applications",
 		MonitoringNamespace: "monitoring",
@@ -231,6 +237,56 @@ func TestDeployCommandForwardsOptionsContextAndGetter(t *testing.T) {
 	g.Expect(recorder.contexts[0]).To(Equal(ctx))
 	g.Expect(recorder.getters).To(HaveLen(1))
 	g.Expect(recorder.getters[0]).To(BeIdenticalTo(getter))
+}
+
+func TestDeployCommandSupportsModuleAlias(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+	recorder := &recordingDeploy{}
+
+	_, _, err := executeDeploy(t.Context(), t, recorder.deploy,
+		"--module", "definition.yaml", "--platform-version", "2.19.0")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(recorder.options).To(ConsistOf([]deployer.Options{{
+		DefinitionFile:   "definition.yaml",
+		ContextNamespace: "default",
+		PlatformVersion:  "2.19.0",
+		FieldManager:     deployer.DefaultFieldManager,
+		Timeout:          DefaultTimeout,
+		Wait:             false,
+		WaitTimeout:      DefaultWaitTimeout,
+	}}))
+}
+
+func TestDeployCommandConfigDirDiscoversInstance(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+	directory := t.TempDir()
+	definition := filepath.Join(directory, "module.yaml")
+	instance := filepath.Join(directory, "instance.yaml")
+	if err := os.WriteFile(definition, []byte("definition"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(instance, []byte("instance"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &recordingDeploy{}
+	_, _, err := executeDeploy(t.Context(), t, recorder.deploy,
+		"--config-dir", directory, "--platform-version", "2.19.0")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(recorder.options).To(ConsistOf([]deployer.Options{{
+		DefinitionFile:   definition,
+		InstanceFile:     instance,
+		ContextNamespace: "default",
+		PlatformVersion:  "2.19.0",
+		FieldManager:     deployer.DefaultFieldManager,
+		Timeout:          DefaultTimeout,
+		Wait:             false,
+		WaitTimeout:      DefaultWaitTimeout,
+	}}))
 }
 
 func TestDeployCommandDefaults(t *testing.T) {

@@ -35,6 +35,11 @@ var ErrInvalidLintOptions = stderrors.New(
 	"invalid lint options",
 )
 
+// ErrInvalidInstance identifies an invalid module instance fixture.
+var ErrInvalidInstance = stderrors.New(
+	"invalid module instance",
+)
+
 // ErrInvalidDeployOptions identifies invalid module deploy invocation
 // options, distinct from the linter's option category.
 var ErrInvalidDeployOptions = stderrors.New(

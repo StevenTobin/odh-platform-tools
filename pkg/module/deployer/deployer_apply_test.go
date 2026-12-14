@@ -19,6 +19,7 @@ package deployer
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,15 +42,28 @@ func TestApplyAppliesOnlyOrchestration(t *testing.T) {
 
 	fixture := newPrepareCluster(t)
 	root := composeRoot(t, literalControllerDefinitionYAML, composeTemplateYAML)
+	instancePath := filepath.Join(t.TempDir(), "instance.yaml")
+	if err := os.WriteFile(instancePath, []byte(`apiVersion: components.platform.opendatahub.io/v1alpha1
+kind: SyntheticModule
+metadata:
+  name: synthetic
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	target := newTestDeployer(t, testOptions(), fixture, root)
+	options := testOptions()
+	options.InstanceFile = instancePath
+	target := newTestDeployer(t, options, fixture, root)
 
 	result, err := target.Apply(t.Context())
 	g.Expect(err).NotTo(HaveOccurred())
 
-	// The whole remote flow ran: preparation writes, then payload
-	// writes.
-	g.Expect(fixture.applies).To(HaveLen(4))
+	// The whole remote flow ran: preparation writes, payload writes,
+	// and the optional module instance apply.
+	g.Expect(fixture.applies).To(HaveLen(5))
+	instanceApplies, instanceFirst := fixture.applyIndex("SyntheticModule synthetic")
+	g.Expect(instanceApplies).To(Equal(1))
+	g.Expect(instanceFirst).To(Equal(4))
 
 	g.Expect(result).To(SatisfyAll(
 		HaveField("Attempted", StageDeploy),

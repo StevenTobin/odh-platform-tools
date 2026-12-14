@@ -38,8 +38,11 @@ Controller restart deletes one selected controller Pod. Use active probes only
 on a dedicated cluster.
 
 Without `--instance`, the command observes the instance selected by the
-definition. Probes in that mode require `--allow-existing-instance-probes`, and
-instance recreation remains unavailable.
+definition. To test an instance created by `module deploy --config-dir`, pass
+the definition explicitly with `--config <config-dir>/module.yaml`; using
+`--config-dir` for `module test` also discovers `instance.yaml` and switches to
+test-owned mode. Probes in existing-instance mode require
+`--allow-existing-instance-probes`, and instance recreation remains unavailable.
 
 Use `--diagnostics-dir` for best-effort focused failure artifacts and
 `--output json` for the machine-readable report. Diagnostics never read
